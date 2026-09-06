@@ -1,4 +1,3 @@
-"""Timeline queries and exports. Reads v_timeline (one row per timestamp)."""
 import csv
 import html
 import json
@@ -15,17 +14,48 @@ log = logging.getLogger(__name__)
 LAYERS = {
     "execution":   ["prefetch_execution", "amcache_file", "shimcache",
                     "user_assist_execution", "bam_execution", "activity",
-                    "shell_history"],
-    "persistence": ["registry_run", "registry_", "scheduled_task", "service",
+                    "shell_history", "memory_shell_history", "memory_cmdline",
+                    "auditd", "process", "memory_process",
+                    "memory_process_tree",
+                    "registry_program_execution"],
+
+    "persistence": ["registry_run", "registry_autoruns", "registry_services",
+                    "registry_user_accounts", "registry_installed_software",
+                    "scheduled_task", "service", "memory_service",
                     "cron_job", "systemd_unit", "ssh_authorized_key",
-                    "user_account"],
+                    "user_account", "persistence_file", "package_event",
+                    "memory_kernel_module", "memory_hidden_module",
+                    "memory_ebpf_program"],
+
     "files":       ["usn_journal", "lnk_file", "jumplist", "shellbag",
-                    "recycle_bin", "mft_file", "file_entry"],
-    "logs":        ["event_log", "auth_log"],
-    "browser":     ["browser_download", "browser_visit"],
-    "network":     ["srum_network", "memory_network", "network_connection"],
-    "live":        ["process", "network_connection"],
-    "memory":      ["memory_"],
+                    "recycle_bin", "mft_file", "file_entry", "trash_item",
+                    "memory_open_file", "memory_loaded_library",
+                    "yara_file_hit", "memory_yara_hit",
+                    "registry_user_activity", "registry_cloud_storage",
+                    "registry_microsoft_office", "registry_volume_shadow_copies"],
+
+    "browser":     ["browser_download", "browser_visit",
+                    "registry_web_browsers"],
+
+    "network":     ["srum_network", "memory_network", "network_connection",
+                    "memory_netfilter_hook", "memory_net_interface",
+                    "registry_network_shares"],
+
+    "logs":        ["event_log", "auth_log", "journal", "auditd"],
+
+    "rootkit":     ["memory_injection", "memory_hidden_module",
+                    "memory_module_discrepancy", "memory_kernel_module",
+                    "memory_ebpf_program", "memory_syscall_hook",
+                    "memory_idt_hook", "memory_tty_hook",
+                    "memory_ftrace_hook", "memory_netfilter_hook",
+                    "memory_protocol_hook", "memory_process_spoof",
+                    "memory_network_scan", "memory_mount"],
+
+    "context":     ["system_identity", "registry_system_info",
+                    "registry_devices", "registry_threat_hunting",
+                    "package_event", "registry_",
+                    "memory_environment", "memory_capability",
+                    "memory_shared_creds"],
 }
 
 
@@ -39,9 +69,6 @@ def _build_query(case_id, start=None, end=None, artifact_type=None, layer=None,
     sql = ["SELECT " + ", ".join(COLUMNS) + " FROM v_timeline WHERE case_id = ?"]
     params = [case_id]
 
-    # is_noise is a real indexed column computed once at ingest. v1 ran 13
-    # "description NOT LIKE '%x%'" predicates here, which cannot use an index
-    # and forced a full scan of every row on every query.
     if hide_noise:
         sql.append("AND is_noise = 0")
     if flagged_only:
@@ -65,13 +92,12 @@ def _build_query(case_id, start=None, end=None, artifact_type=None, layer=None,
 
     sql.append("ORDER BY ts_utc")
     if limit:
-        sql.append(f"LIMIT {int(limit)}")       # cast, so no injection
+        sql.append(f"LIMIT {int(limit)}")      
     return " ".join(sql), params
 
 
 def iter_timeline(case_id, **kw):
-    """Stream rows. Use this for exports -- fetchall() on a USN journal will
-    exhaust memory."""
+ 
     sql, params = _build_query(case_id, **kw)
     with connection() as conn:
         cur = conn.execute(sql, params)
@@ -87,7 +113,7 @@ def get_timeline(case_id, **kw):
 
 
 def pivot(case_id, timestamp, minutes=15, **kw):
-    """Everything within N minutes of a known moment."""
+
     canon = normalize_timestamp(timestamp)
     if canon is None:
         raise ValueError(f"cannot parse timestamp {timestamp!r}")
@@ -116,9 +142,6 @@ def export_csv(case_id, path, **kw):
     return n
 
 
-# --------------------------------------------------------------------------
-# HTML. Placeholders are __NAME__, not %(name)s -- % formatting forces you to
-# escape every literal % in the CSS and breaks the moment you forget one.
 HTML_PAGE = """<!DOCTYPE html><html><head><meta charset="utf-8">
 <title>__TITLE__</title><style>
 body{font:13px/1.4 -apple-system,Segoe UI,sans-serif;margin:0;padding:12px;background:#0f1115;color:#d8dee9}

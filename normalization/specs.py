@@ -1,6 +1,8 @@
 import json
 from normalization.linux_specs import (LINUX_NOISE_PATTERNS,
                                        LINUX_PRIMARY_TS)
+from normalization.linux_vol_specs import (LINUX_VOL_PRIMARY_TS,
+                                           LINUX_VOL_SPECS)
 
 def _p(r, *names, default=""):
     for n in names:
@@ -39,10 +41,7 @@ SPECS = {
         "ts": [("time_created", "TimeCreated")],
         "desc": lambda r: f"EID {_p(r,'EventId')} {_p(r,'Channel')}: "
                           f"{_p(r,'MapDescription','Provider')} user={_p(r,'UserName')}",
-        # Flatten EvtxECmd's Payload into _payload so Sigma field names
-        # (CommandLine, Image, TargetUserName...) are reachable with a single
-        # json_extract. Payload is a JSON STRING nested inside raw_data --
-        # double-encoded -- which is why Sigma rules cannot see it otherwise.
+
         "enrich": lambda r: {"payload": _flatten_payload(r.get("Payload"))},
     },
 
@@ -182,13 +181,7 @@ SPECS = {
 
 
 def _flatten_payload(payload):
-    """EvtxECmd Payload -> flat {FieldName: value}.
 
-    Handles the two shapes it comes in:
-      {"EventData": {"Data": [{"@Name": "CommandLine", "#text": "..."}, ...]}}
-      {"EventData": {"CommandLine": "...", ...}}
-    Returns {} on anything unparseable -- never raises during ingest.
-    """
     if not payload:
         return {}
     try:
@@ -199,20 +192,40 @@ def _flatten_payload(payload):
         return {}
 
     out = {}
+
+    def add_named(item):
+        if not isinstance(item, dict):
+            return False
+        name = item.get("@Name") or item.get("Name")
+        if name is None:
+            return False
+        out[str(name)] = item.get("#text", item.get("Text", ""))
+        return True
+
     for container in ("EventData", "UserData", "System"):
         block = doc.get(container)
-        if isinstance(block, dict):
-            data = block.get("Data", block)
-            if isinstance(data, list):
-                for item in data:
-                    if isinstance(item, dict):
-                        name = item.get("@Name") or item.get("Name")
-                        if name:
-                            out[str(name)] = item.get("#text", item.get("Text"))
-            elif isinstance(data, dict):
+        if not isinstance(block, dict):
+            continue
+
+        data = block.get("Data")
+        if isinstance(data, list):                  
+            for item in data:
+                add_named(item)
+        elif isinstance(data, dict):                 
+       
+            if not add_named(data):
                 for k, v in data.items():
                     if not isinstance(v, (dict, list)):
                         out[str(k)] = v
+        elif isinstance(data, str) and data:          
+            out["Data"] = data
+
+        for k, v in block.items():
+            if k == "Data" or isinstance(v, (dict, list)):
+                continue
+            if v not in (None, ""):
+                out.setdefault(str(k), v)
+
     for k, v in doc.items():
         if k not in ("EventData", "UserData", "System") and not isinstance(v, (dict, list)):
             out.setdefault(str(k), v)
@@ -272,7 +285,6 @@ PRIMARY_TS = {
     "activity":             "start",
     "mft_file":             "si_created",
     "usn_journal":          "update",
-    "service":              "last_write",
     "registry_run":         "last_write",
     "memory_process":       "process_start",
     "memory_process_scan":  "process_start",
@@ -325,10 +337,11 @@ INTERESTING_COLUMNS = [
 ]
 
 
-# --------------------------------------------------------------------------
 def _mz(r):
-    return str(r.get("Hexdump", "")).lower().replace(" ", "").startswith("4d5a")
-
+    hexdump = str(r.get("Hexdump", "")).lower()
+    for ch in (" ", "\n", "\r", "\t"):
+        hexdump = hexdump.replace(ch, "")
+    return hexdump.startswith("4d5a")
 
 VOL_SPECS = {
     "pslist": {
@@ -385,3 +398,6 @@ VOL_SPECS = {
 
 PRIMARY_TS.update(LINUX_PRIMARY_TS)
 NOISE_PATTERNS.extend(p for p in LINUX_NOISE_PATTERNS if p not in NOISE_PATTERNS)
+
+VOL_SPECS.update(LINUX_VOL_SPECS)
+PRIMARY_TS.update(LINUX_VOL_PRIMARY_TS)

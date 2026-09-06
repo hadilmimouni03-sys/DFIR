@@ -33,6 +33,14 @@ _MAX_YEAR = 2100
 _parse_failures = {}    
 
 
+REDUNDANT_RAW_FIELDS = {"SourceFile",}
+
+
+def _trim(raw):
+    return {k: v for k, v in raw.items()
+            if v not in (None, "", [], {}) and k not in REDUNDANT_RAW_FIELDS}
+
+
 def normalize_timestamp(tmp, field=None):
     
     if tmp is None:
@@ -170,8 +178,8 @@ def build_record(rec, source_file, row_index, source_id, case_id="default"):
     description = (rec["description"] or "")[:1000]
     ts_utc = timestamps.get(primary)
 
-    raw = dict(rec["raw_data"])
-    raw["_meta"] = {"src": str(source_file), "row": row_index,}
+    raw = _trim(rec["raw_data"])
+    raw["_meta"] = {"src": str(source_file), "row": row_index}
 
     return {
         "case_id": case_id,
@@ -183,7 +191,7 @@ def build_record(rec, source_file, row_index, source_id, case_id="default"):
         "primary_ts_type": primary,
         "description": description,
         "is_noise": is_noise(description),
-        "dedup_key": dedup_key(case_id, rec["host"], rec["artifact_type"],ts_utc, description, raw=rec["raw_data"]),
+        "dedup_key": dedup_key(case_id, rec["host"], rec["artifact_type"], ts_utc, description, raw=raw),
         "raw_data": raw,
         "events": [(label, tmp, int(label == primary))
                    for label, tmp in sorted(timestamps.items(),

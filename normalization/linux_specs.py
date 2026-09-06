@@ -2,11 +2,20 @@ import json
 import re
 from datetime import datetime, timedelta, timezone
 
-EZ = "%Y-%m-%d %H:%M:%S.%f"         
+EZ = "%Y-%m-%d %H:%M:%S.%f"          # what normalize_timestamp() expects
 
 
+# ==========================================================================
+# shared helpers -- defined ONCE. Duplicating any of these silently replaces
+# the earlier version, and Python does not warn.
+# ==========================================================================
 def _epoch(value):
+    """Unix seconds -> a string normalize_timestamp understands.
 
+    float, not int(float()): auditd timestamps carry sub-second precision
+    (1710403200.123) and truncating loses event ordering. 0 or negative means
+    "unset" -- a bodyfile uses 0 for a missing crtime.
+    """
     try:
         n = float(value)
     except (TypeError, ValueError):
@@ -58,7 +67,13 @@ _SYSLOG_ISO = re.compile(
 
 
 def _syslog_line(line, ref):
+    """Return (timestamp_string, rest_of_line). ref is the file's mtime.
 
+    Modern rsyslog/systemd emit ISO with an offset, which is unambiguous.
+    Traditional syslog omits the year, so we borrow it from the file and
+    subtract one if that would put the entry in the future -- which is how a
+    December entry in a log rotated in January lands in the right year.
+    """
     m = _SYSLOG_ISO.match(line)
     if m:
         return m.group(1), m.group(2)
@@ -86,7 +101,13 @@ _COLLECTION_MARKERS = ("[root]", "live_response", "bodyfile")
 
 
 def _user_from_path(path):
+    """Owner of a per-user file, derived from its path inside the collection.
 
+    The trap: the collection sits somewhere on YOUR filesystem, e.g.
+      /home/analyst/cases/IR-1/[root]/root/.ssh/authorized_keys
+    Scanning the whole path for "home/<user>" returns *analyst*. Everything
+    before the collection marker has to be discarded first.
+    """
     parts = list(path.parts)
     start = 0
     for i, part in enumerate(parts):
@@ -104,8 +125,17 @@ def _user_from_path(path):
     return "unknown"
 
 
+# ==========================================================================
+# timezone -- a CORRECTNESS issue, not an artifact
+# ==========================================================================
 def read_timezone(root):
+    """Best-effort system timezone from a UAC collection. None if unknown.
 
+    ingest_uac calls this ONCE before the parser loop and passes the result to
+    parse_authlog and parse_journal. Without it, naive syslog timestamps are
+    treated as UTC and every entry is off by the host's offset -- the same
+    class of bug as .replace(tzinfo=utc) on the Windows side.
+    """
     from pathlib import Path
     root = Path(root)
 
@@ -139,7 +169,9 @@ def read_timezone(root):
 
 
 def local_to_utc(ts_string, tz_name):
-
+    """Reinterpret a naive EZ-format string as local time in tz_name, convert
+    to UTC. Returns the input unchanged if tz is unknown or unparseable -- a
+    consistent timestamp beats a crash mid-ingest."""
     if not ts_string or not tz_name:
         return ts_string
     try:
@@ -151,6 +183,15 @@ def local_to_utc(ts_string, tz_name):
         return ts_string
 
 
+# ==========================================================================
+# ==========================================================================
+# CORE -- artifacts present on every Linux host
+# ==========================================================================
+# ==========================================================================
+
+# --------------------------------------------------------------------------
+# bodyfile -- the Linux $MFT. One parser, a whole filesystem timeline.
+# --------------------------------------------------------------------------
 def parse_bodyfile(path, host):
     """Sleuth Kit bodyfile:
     MD5|name|inode|mode|UID|GID|size|atime|mtime|ctime|crtime
@@ -174,7 +215,9 @@ def parse_bodyfile(path, host):
                     "gid": gid, "size": size, "md5": md5 if md5 != "0" else None})
 
 
-
+# --------------------------------------------------------------------------
+# auth.log / secure -- logins, sudo, su, user creation
+# --------------------------------------------------------------------------
 _AUTH_PATTERNS = [
     (re.compile(r"Accepted (\w+) for (\S+) from (\S+)"),      "ssh_login_success"),
     (re.compile(r"Failed password for (?:invalid user )?(\S+) from (\S+)"),
