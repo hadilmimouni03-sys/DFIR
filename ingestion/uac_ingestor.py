@@ -30,6 +30,13 @@ IGNORE = [
     "chkrootkit/*", "memory_dump/*",
 ]
 
+def _short(text, width):
+    """Keep both ends of a path. Truncating from the left throws away the
+    directory, which is the part that says what the file IS."""
+    if len(text) <= width:
+        return text
+    keep = (width - 3) // 2
+    return f"{text[:keep]}...{text[-(width - 3 - keep):]}"
 
 def _extract(archive):
     tmp = Path(tempfile.mkdtemp(prefix="uac_"))
@@ -132,9 +139,8 @@ def ingest_uac(source, case_id, host, source_id=None, collected_utc=None,
             totals["artifacts"] += art
             totals["events"] += evt
             if rows:
-                log.info("%-56s %7d rows -> %6d artifacts %6d events",
-
-                         rel[-56:], rows, art, evt)
+                log.debug("%-56s %7d rows -> %6d artifacts %6d events",
+                      _short(rel, 56), rows, art, evt)
 
     try:
         browsers = ingest_browsers(root, case_id, host)

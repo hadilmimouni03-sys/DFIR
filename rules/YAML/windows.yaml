@@ -2,12 +2,12 @@
 id: MDF-0001
 title: Execution from a user-writable temp or download directory
 severity: high
-score: 40
+score: 65
 attack: [T1204.002]
 description: >
   Legitimate software installs to Program Files and runs from there. Execution
   recorded from Temp, Downloads or AppData is how most commodity malware and
-  most phishing payloads first run. This is the single highest-yield rule on a
+  most phishing payloads first run. This is the single est-yield rule on a
   normal endpoint -- and the noisiest on a developer or analyst machine, which
   is what the exclusions are for.
 scope:
@@ -25,13 +25,22 @@ match:
       regex: "(?i)\\\\(temp|downloads)\\\\[^\\\\]+\\.(exe|scr|pif|com|bat|cmd)"
 exclude:
   - field: description
-    contains_any: ["\\temp\\chocolatey\\", "microsoftedgeupdate", "\\temp\\gdiplus"]
+    contains_any: ["\\temp\\chocolatey\\", "microsoftedgeupdate", "\\temp\\gdiplus",
+                   "dismhost.exe", "setup-stub.exe", "chromesetup.exe",
+                   "\\temp\\7zs", "vc_redist", "msoia.exe", "officesetup.exe"]
+  - field: raw_data.FullPath
+    contains_any: ["winpmem", "mftecmd", "mftexplorer", "kape", "\\df tools\\",
+                   "evtxecmd", "recmd", "pecmd", "srumecmd", "rbcmd", "lecmd",
+                   "sbecmd", "amcacheparser", "appcompatcacheparser"]
+
+  - field: raw_data.Path
+    regex: "(?i)\\\\Temp\\\\\\{?[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-"
 
 ---
 id: MDF-0002
 title: Living-off-the-land binary invoked with suspicious arguments
 severity: high
-score: 45
+score: 60
 attack: [T1218.011, T1218.010, T1105]
 description: >
   rundll32, regsvr32, mshta, certutil and bitsadmin are signed Microsoft
@@ -56,7 +65,7 @@ match:
 id: MDF-0003
 title: Autorun key points outside standard program directories
 severity: high
-score: 45
+score: 60
 attack: [T1547.001]
 description: >
   Run and RunOnce keys are the most common userland persistence there is.
@@ -79,7 +88,7 @@ exclude:
 id: MDF-0004
 title: Scheduled task running a script interpreter or a non-standard path
 severity: high
-score: 40
+score: 60
 attack: [T1053.005]
 description: >
   Scheduled-task persistence. Microsoft's own tasks live under
@@ -103,7 +112,7 @@ exclude:
 id: MDF-0005
 title: Service binary or hosting DLL outside standard system paths
 severity: high
-score: 45
+score: 65
 attack: [T1543.003, T1574.001]
 description: >
   Service persistence survives reboots and runs as SYSTEM. Note this checks
@@ -130,8 +139,8 @@ exclude:
 ---
 id: MDF-0006
 title: Encoded or obfuscated PowerShell
-severity: critical
-score: 70
+severity: high
+score: 60
 attack: [T1059.001, T1027]
 description: >
   -EncodedCommand takes base64. There is no benign administrative reason to
@@ -157,7 +166,7 @@ match:
 id: MDF-0008
 title: Event log cleared
 severity: critical
-score: 70
+score: 80
 attack: [T1070.001]
 description: >
   Security 1102 or System 104. Clearing a log is not an error condition; it is
@@ -184,7 +193,7 @@ match:
 id: MDF-0009
 title: Injected memory region with an MZ header
 severity: critical
-score: 70
+score: 80
 attack: [T1055.002]
 description: >
   malfind found an executable, private, committed memory region. The MZ header
@@ -247,8 +256,8 @@ match:
 ---
 id: MDF-0012
 title: Remote thread created in another process
-severity: critical
-score: 80
+severity: high
+score: 70
 attack: [T1055]
 description: >
   Sysmon EventID 8 -- one process creating a thread inside another, recorded
@@ -273,7 +282,7 @@ exclude:
 id: MDF-0013
 title: Script interpreter or LOLBin resolved a DNS name
 severity: high
-score: 55
+score: 70
 attack: [T1071.004, T1105]
 description: >
   Sysmon EventID 22 attributes DNS queries to the process that made them.
@@ -301,8 +310,8 @@ exclude:
 ---
 id: MDF-0014
 title: Encoded or hidden PowerShell with the full command line
-severity: critical
-score: 80
+severity: high
+score: 70
 attack: [T1059.001, T1027]
 description: >
   MDF-0006 matches on the description string. This matches the ACTUAL
@@ -458,12 +467,17 @@ exclude:
   - field: raw_data._enrich.payload.Image
     contains_any: ["\\chrome.exe", "\\msedge.exe", "\\firefox.exe",
                    "\\msiexec.exe", "\\TiWorker.exe", "\\choco.exe"]
+  # PowerShell writes __PSScriptPolicyTest_<random>.ps1 into Temp EVERY time
+  # it runs a script, to check the execution policy. It is a .ps1 in a staging
+  # directory, so this rule is technically right and practically useless on it.
+  - field: raw_data._enrich.payload.TargetFilename
+    contains_any: ["__PSScriptPolicyTest_"]
 
 ---
 id: MDF-0020
 title: Network connection initiated by a script interpreter
 severity: high
-score: 55
+score: 75
 attack: [T1071.001]
 description: >
   Sysmon EventID 3 attributes connections to a process. powershell.exe
@@ -488,7 +502,7 @@ exclude:
 id: MDF-0021
 title: Executable or script written to a staging directory
 severity: high
-score: 50
+score: 60
 attack: [T1105, T1204.002]
 description: >
   The USN journal records every filesystem change with a reason flag, so it
@@ -514,13 +528,16 @@ match:
 exclude:
   - field: description
     contains_any: ["\\temp\\chocolatey\\", "\\packages\\", "\\windows\\temp\\mrt",
-                   "\\temp\\msedge", "\\temp\\{"]
+                   "\\temp\\msedge", "\\temp\\{",
+                   # PowerShell's own execution-policy probe, written on every
+                   # script run -- a .ps1 in Temp, and never interesting.
+                   "__psscriptpolicytest_"]
 
 ---
 id: MDF-0022
 title: Large outbound data volume from a single application
 severity: high
-score: 55
+score: 60
 attack: [T1030, T1048]
 description: >
   SRUM records bytes sent and received per application per hour. A process
@@ -544,8 +561,8 @@ exclude:
 ---
 id: MDF-0023
 title: Shortcut file invoking a script interpreter
-severity: critical
-score: 75
+severity: high
+score: 70
 attack: [T1204.001, T1547.009]
 description: >
   A .lnk whose target is powershell or cmd with arguments is a classic
@@ -614,7 +631,7 @@ match:
 id: MDF-0025
 title: Shadow copies or recovery options destroyed
 severity: critical
-score: 90
+score: 95
 attack: [T1490]
 description: >
   Deleting volume shadow copies or disabling Windows recovery is the
@@ -643,7 +660,7 @@ match:
 id: MDF-0026
 title: LSASS process memory accessed or dumped
 severity: critical
-score: 90
+score: 95
 attack: [T1003.001]
 description: >
   Reading LSASS is credential theft. comsvcs.dll MiniDump is the
@@ -728,7 +745,7 @@ exclude:
 id: MDF-0029
 title: Security service or backup stopped
 severity: critical
-score: 80
+score: 85
 attack: [T1489, T1562.001]
 description: >
   Ransomware stops antivirus, backup agents and database services before
@@ -775,8 +792,8 @@ exclude:
 ---
 id: MDF-0031
 title: User Account Control bypass via a known auto-elevating binary
-severity: critical
-score: 85
+severity: high
+score: 75
 attack: [T1548.002]
 description: >
   fodhelper.exe, computerdefaults.exe and sdclt.exe auto-elevate without a
@@ -804,7 +821,7 @@ match:
 id: MDF-0032
 title: Signed binary loading a DLL from a user-writable path
 severity: critical
-score: 80
+score: 85
 attack: [T1574.002, T1574.001]
 description: >
   DLL side-loading: a legitimate signed executable is placed alongside a
@@ -837,7 +854,7 @@ exclude:
 id: MDF-0033
 title: Local user account created or added to a privileged group
 severity: critical
-score: 80
+score: 85
 attack: [T1136.001, T1098]
 description: >
   A new account, or an existing one added to Administrators, is durable
@@ -871,7 +888,7 @@ match:
 id: MDF-0034
 title: Host or domain reconnaissance from a single process
 severity: medium
-score: 40
+score: 35
 attack: [T1018, T1087.002, T1482]
 description: >
   Enumeration. Individually ordinary -- administrators run all of these --
@@ -902,7 +919,7 @@ exclude:
 id: MDF-0035
 title: File delivered inside a container that defeats Mark-of-the-Web
 severity: high
-score: 60
+score: 70
 attack: [T1553.005, T1204.002]
 description: >
   Files downloaded from the internet carry a Zone.Identifier stream, and
@@ -931,7 +948,7 @@ exclude:
 id: MDF-0036
 title: Executable written to a removable device path
 severity: high
-score: 55
+score: 70
 attack: [T1091, T1052.001]
 description: >
   Removable media as an initial-access or exfiltration route. USB registry
@@ -948,13 +965,7 @@ match:
       regex: "(?i)\\b(usbstor|removable)\\b"
 
 ---
-# MiniDFIR -- Tier 2 Windows rules (MDF-0037..0046).
-#
-# Lower frequency than Tier 1, or higher false-positive potential, but each
-# covers a technique with a real detection story. Add after Tier 1 is tuned.
-#
-# As with Tier 1: source the real conditions from SigmaHQ and copy its
-# `falsepositives:` block into exclude:.
+
 
 id: MDF-0037
 title: Accessibility binary replaced or hijacked

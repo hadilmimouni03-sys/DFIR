@@ -1,3 +1,5 @@
+import base64
+import hashlib
 import json
 import re
 from datetime import datetime, timedelta, timezone
@@ -272,7 +274,7 @@ def parse_shell_history(path, host):
     """
     user = _user_from_path(path)
     pending = None
-    for line in _lines(path):
+    for lineno, line in enumerate(_lines(path), 1):
         if line.startswith("#") and line[1:].strip().isdigit():
             pending = _epoch(line[1:].strip())
             continue
@@ -280,9 +282,16 @@ def parse_shell_history(path, host):
             head, _, cmd = line.partition(";")
             pending = _epoch(head[2:].split(":")[0].strip())
             line = cmd
+        # `line` (the position in the file) is what keeps a REPEATED command
+        # from being deduplicated away. dedup_key hashes raw_data, and without
+        # a timestamp -- which is the normal case here -- two runs of the same
+        # command are otherwise byte-identical and the second is dropped.
+        # Repetition is evidence: `wget evil/payload` once is a mistake, three
+        # times is behaviour. It also preserves ORDER, which is the only
+        # sequencing information a timestamp-less history file carries.
         yield _rec("shell_history", host, [("executed", pending)],
                    f"[{user}] {line}", {"user": user, "command": line,
-                                        "file": path.name})
+                                        "file": path.name, "line": lineno})
         pending = None
 
 
@@ -343,6 +352,21 @@ def parse_systemd_unit(path, host):
 # --------------------------------------------------------------------------
 # SSH authorized_keys -- T1098.004, the most durable Linux backdoor
 # --------------------------------------------------------------------------
+def _ssh_fingerprint(blob):
+    """SHA256:... in the same form `ssh-keygen -lf` prints.
+
+    Matching the standard format matters: an analyst can take a fingerprint
+    out of the report and compare it against a key on a live host, or against
+    the fingerprint a legitimate user will tell you is theirs.
+    """
+    try:
+        raw = base64.b64decode(blob, validate=True)
+    except (ValueError, TypeError):
+        return ""
+    return "SHA256:" + base64.b64encode(
+        hashlib.sha256(raw).digest()).decode().rstrip("=")
+
+
 def parse_authorized_keys(path, host):
     ts = _mtime(path).strftime(EZ)
     user = _user_from_path(path)
@@ -355,9 +379,21 @@ def parse_authorized_keys(path, host):
         keytype = next((b for b in bits
                         if b.startswith(("ssh-", "ecdsa-", "sk-"))), bits[0])
         comment = bits[-1] if len(bits) > 2 else ""
+
+        # The key itself was not being recorded at all, only its TYPE and
+        # comment. Two ed25519 keys with no comment were therefore identical
+        # records, so dedup_key collapsed them and one key vanished from the
+        # evidence -- on the artifact that answers "did the attacker add a
+        # backdoor?". The fingerprint both identifies the key and makes the
+        # records distinct.
+        index = bits.index(keytype)
+        blob = bits[index + 1] if index + 1 < len(bits) else ""
+        fingerprint = _ssh_fingerprint(blob)
+
         yield _rec("ssh_authorized_key", host, [("file_modified", ts)],
-                   f"[{user}] {keytype} {comment}",
+                   f"[{user}] {keytype} {fingerprint or comment}",
                    {"user": user, "key_type": keytype, "comment": comment,
+                    "fingerprint": fingerprint,
                     "options": bits[0] if not bits[0].startswith(
                         ("ssh-", "ecdsa-", "sk-")) else "",
                     "file": str(path)})

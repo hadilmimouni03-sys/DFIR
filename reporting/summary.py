@@ -211,16 +211,10 @@ def assess(case_id, host=None):
                 entry["examples"].append(str(desc)[:110])
 
     # ---- place techniques on the tactic sequence ----------------------
-    try:
-        from mitre.attack_mapper import name as tech_name
-        from mitre.attack_mapper import tactic as tech_tactic
-    except ImportError:
-        def tech_name(t):
-            return ""
-
-        def tech_tactic(t):
-            return ["unknown"]
-
+    
+    from mitre.attack_mapper import name as tech_name
+    from mitre.attack_mapper import tactics as tech_tactic
+    
     by_tactic = defaultdict(list)
     for tid, info in techniques.items():
         tactics = tech_tactic(tid)

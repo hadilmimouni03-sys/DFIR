@@ -1,0 +1,48 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "minidfir"
+version = "0.1.0"
+description = "Lightweight DFIR and threat-hunting framework for endpoint investigation"
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{name = "Hadil Mimouni"}]
+keywords = ["dfir", "forensics", "incident-response", "threat-hunting", "mitre-attack"]
+classifiers = [
+    "Environment :: Console",
+    "Intended Audience :: Information Technology",
+    "Topic :: Security",
+    "Programming Language :: Python :: 3",
+]
+
+# python-dotenv is CORE, not optional. config.py reads .env for tool paths and
+# the evidence root, so without it the framework silently falls back to
+# defaults and writes to the wrong place -- an AI-only dependency it is not.
+dependencies = [
+    "PyYAML>=6.0",
+    "requests>=2.32",
+    "yara-python>=4.3.0",
+    "python-dotenv>=1.0",
+]
+
+[project.optional-dependencies]
+dashboard = ["fastapi>=0.115", "uvicorn>=0.30", "jinja2>=3.1",
+             "python-multipart>=0.0.9"]
+ai = ["google-genai>=1.0"]
+
+[project.scripts]
+minidfir = "main:main"
+
+[tool.setuptools]
+py-modules = ["main", "config"]
+
+[tool.setuptools.packages.find]
+include = ["acquisition*", "agent*", "dashboard*", "database*", "detection*",
+           "ingestion*", "mitre*", "normalization*", "reporting*", "timeline*",
+           "rules*"]
+
+[tool.setuptools.package-data]
+dashboard = ["templates/*.html", "static/*"]
+rules = ["YAML/*.yaml", "yara/*.yar", "ioc_feeds/*.csv"]

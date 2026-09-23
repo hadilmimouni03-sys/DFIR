@@ -1,0 +1,133 @@
+{% extends "base.html" %}
+{% block heading %}Detections{% endblock %}
+
+{% block content %}
+
+<form class="filters" method="get">
+  <span class="lbl">Severity</span>
+  {% for s in ['critical', 'high', 'medium', 'low', 'info'] %}
+    <label class="chip {{ s }} {{ 'on' if s in selected_severities }}">
+      <input type="checkbox" name="sev" value="{{ s }}"
+             {{ 'checked' if s in selected_severities }}> {{ s }}
+    </label>
+  {% endfor %}
+
+  <input class="inp" type="text" name="q" value="{{ search }}"
+         placeholder="Rule ID or title...">
+
+  <select class="inp" name="type">
+    <option value="">All artifact types</option>
+    {% for t in artifact_types %}
+      <option value="{{ t }}" {{ 'selected' if t == artifact_type }}>{{ t }}</option>
+    {% endfor %}
+  </select>
+
+  <button class="btn" type="submit">Apply</button>
+  <a class="btn ghost" href="/case/{{ case_id }}/detections">Reset</a>
+</form>
+
+<div class="split">
+
+  <div class="panel" style="margin-top:0">
+    <h3>Rules that fired
+      <span class="note">{{ rows | length }} rule{{ '' if rows|length == 1 else 's' }}
+        &middot; {{ "{:,}".format(total_detections) }} detections in this case</span></h3>
+
+    {% if not rows %}
+      <div class="empty">No detections match these filters.</div>
+    {% else %}
+    <table>
+      <thead>
+        <tr>
+          <th class="mono">Rule ID</th><th>Title</th><th>Severity</th>
+          <th style="text-align:right">Hits</th><th>ATT&amp;CK</th><th>Artifact</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in rows %}
+        <tr class="{{ 'sel' if r.rule_id == detail.rule_id }}"
+            onclick="location.href='?{{ qs }}&rule={{ r.rule_id }}'"
+            style="cursor:pointer">
+          <td class="mono" style="color:var(--accent)">{{ r.rule_id }}</td>
+          <td>{{ r.title }}</td>
+          <td><span class="pill {{ r.severity }}">{{ r.severity }}</span></td>
+          <td class="num">{{ "{:,}".format(r.hits) }}</td>
+          <td>{% for t in r.attack[:2] %}<span class="tag">{{ t }}</span>{% endfor %}</td>
+          <td class="mono" style="color:var(--dim);font-size:11px">
+            {{ r.artifact_types | join(', ') }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <div class="tfoot">
+      Grouped by rule. A rule firing {{ rows[0].hits }} times is
+      <b>one observation repeated</b>, not {{ rows[0].hits }} findings.
+      Click a row for its provenance.
+    </div>
+    {% endif %}
+  </div>
+
+  {# ------------------------------------------------------------- drawer #}
+  <div class="panel drawer" style="margin-top:0">
+    <h3>Rule detail
+      {% if detail %}<span class="pill {{ detail.severity }}">{{ detail.severity }}</span>{% endif %}</h3>
+    <div class="body">
+      {% if not detail %}
+        <div class="empty">Select a rule to see where it came from.</div>
+      {% else %}
+        <div class="mono" style="color:var(--accent);font-size:12px">{{ detail.rule_id }}</div>
+        <h4>{{ detail.title }}</h4>
+
+        {% if detail.description %}
+          <div class="k">Description</div>
+          <p class="p">{{ detail.description }}</p>
+        {% endif %}
+
+        <div class="k">Fired</div>
+        <p class="p">{{ "{:,}".format(detail.hits) }} time(s) in this case,
+           engine <span class="mono">{{ detail.engine }}</span></p>
+
+        {% if detail.attack %}
+          <div class="k">ATT&amp;CK</div>
+          <p>{% for t in detail.attack %}<span class="tag">{{ t }}</span>{% endfor %}</p>
+        {% endif %}
+
+        {% if detail.scope %}
+          <div class="k">Reads artifact types</div>
+          <p class="p mono">{{ detail.scope | join(', ') }}</p>
+        {% endif %}
+
+        {# Provenance is the point of this drawer: a reader should be able to
+           see that a finding came from a rule somebody else argued over, and
+           go and read the original. #}
+        {% if detail.sigma_source %}
+          <div class="k">Sigma source</div>
+          <p class="p mono" style="word-break:break-all">{{ detail.sigma_source }}</p>
+          <div class="k">Licence</div>
+          <p class="p mono">{{ detail.sigma_licence }} &middot; upstream level
+             {{ detail.sigma_level }}</p>
+        {% else %}
+          <div class="k">Origin</div>
+          <p class="p">Written for this framework, not imported.</p>
+        {% endif %}
+
+        {% if detail.verification %}
+          <div class="k">Verification</div>
+          <p class="p">{{ detail.verification }}</p>
+        {% endif %}
+
+        {% if detail.samples %}
+          <div class="k">Recent matches</div>
+          {% for s in detail.samples %}
+            <div class="sample">
+              <div class="ts">{{ s.ts }} &middot; <span class="mono">{{ s.type }}</span></div>
+              <div class="mono cmd">{{ s.matched_on or s.description }}</div>
+            </div>
+          {% endfor %}
+        {% endif %}
+      {% endif %}
+    </div>
+  </div>
+
+</div>
+{% endblock %}

@@ -1,24 +1,18 @@
 import argparse
 import logging
+import subprocess
 import sys
 from pathlib import Path
-
+import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from config import evidence_dir, output_dir  # noqa: E402
 
+ONE_OF = {"ok": "[ ok ]", "warn": "[warn]", "miss": "[FAIL]"}
 
-# --------------------------------------------------------------------------
-# logging: console for you, file for the report appendix
-# --------------------------------------------------------------------------
+
 def setup_logging(case_id=None, verbose=False):
-    """Two handlers on purpose.
-
-    Console is for the human watching. The per-case file is the audit trail:
-    what ran, when, with what result. "Memory acquisition failed: insufficient
-    disk" is a FINDING that belongs in the report, not a message that scrolls
-    past and is lost.
-    """
+  
     handlers = [logging.StreamHandler(sys.stdout)]
     if case_id:
         out = Path(output_dir(case_id))
@@ -30,7 +24,7 @@ def setup_logging(case_id=None, verbose=False):
         format="%(asctime)s %(levelname)-7s %(name)-26s %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
         handlers=handlers,
-        force=True,        # replace any config a library already installed
+        force=True,        
     )
 
 
@@ -44,17 +38,7 @@ def cmd_init(args):
 
 
 def cmd_acquire(args):
-    """Windows acquisition. MEMORY FIRST -- RFC 3227 order of volatility.
-
-    Collecting disk artifacts runs processes, opens files and writes to the
-    journal, all of which perturbs memory. Memory is the most volatile thing
-    you can collect, so it goes first. This ordering is a forensic requirement,
-    not a preference, and putting it in code is how you guarantee it.
-
-    If memory fails we do NOT abort. We record WHY in the evidence table and
-    carry on with disk -- a partial acquisition with a documented gap is worth
-    far more than no acquisition.
-    """
+    
     from acquisition.windows.kape_runner import reparse_usn, run_kape
     from acquisition.windows.volatility_runner import run_volatility
     from acquisition.windows.winpmem_runner import acquire_memory
@@ -65,7 +49,7 @@ def cmd_acquire(args):
 
     if args.skip_memory:
         log.info("--skip-memory given, going straight to disk")
-        mem = {"ok": False, "stderr": "skipped by operator"}
+        mem = {"ok": True, "skipped": "by operator"}
     else:
         log.info("=== stage 1/3: memory (most volatile first) ===")
         mem = acquire_memory(args.case, args.host, dry_run=args.dry_run,
@@ -97,13 +81,18 @@ def cmd_acquire(args):
     failed = [k for k, v in results.items() if isinstance(v, dict)
               and v.get("ok") is False]
     if failed:
-        log.warning("stages that failed: %s -- the reason is recorded in the "
-                    "evidence table and belongs in the report", ", ".join(failed))
+        for name in failed:
+            log.error("  %s: %s", name,
+                      (results[name].get("stderr") or "no reason recorded")[:300])
+        raise RuntimeError(
+            f"acquisition stage(s) failed: {', '.join(failed)}. Later stages "
+            f"were NOT run -- analysing partial evidence produces a report "
+            f"that looks complete while examining almost nothing. Fix the "
+            f"cause, then re-run with --skip for the stages that completed.")
     return results
 
 
 def cmd_acquire_linux(args):
-    """Same order of volatility: memory, then disk."""
     log = logging.getLogger("acquire")
 
     if args.avml:
@@ -126,14 +115,7 @@ def cmd_acquire_linux(args):
 
 
 def cmd_ingest(args):
-    """Parse collected evidence into the database.
-
-    Which platform runs is decided by WHAT IS ON DISK, not by a flag. Fewer
-    arguments to get wrong, and a mixed case just works.
-
-    Safe to re-run: each ingestor calls clear_source() first, so fixing a spec
-    and re-ingesting replaces the old rows instead of duplicating them.
-    """
+   
     log = logging.getLogger("ingest")
     did_something = False
 
@@ -175,9 +157,7 @@ def cmd_ingest(args):
 
 
 def _latest(parent):
-    """Acquisition writes to <parent>/<UTC stamp>/ so re-running never mixes
-    two collections. Pick the newest. Falls back to the directory itself for
-    evidence that was placed there by hand."""
+  
     parent = Path(parent)
     if not parent.is_dir():
         return None
@@ -187,15 +167,10 @@ def _latest(parent):
 
 
 def cmd_detect(args):
-    """Run rules over stored artifacts. Seconds, and never touches evidence.
-
-    This is the stage you will run fifty times. Each run clears the previous
-    pass and starts fresh, so results always reflect the CURRENT ruleset.
-    """
+    
     log = logging.getLogger("detect")
 
-    # a ruleset that fails to compile matches NOTHING, which looks exactly
-    # like a clean machine -- so this warning has to be loud
+   
     try:
         from detection.rules_manager import read_manifest
         bad = [f for f, r in (read_manifest().get("_validation") or {}).items()
@@ -215,8 +190,6 @@ def cmd_detect(args):
     except ImportError:
         log.info("detection/correlate.py not present, skipping correlations")
 
-    # IOC correlation is a detection pass like any other, so it lives behind
-    # the same command rather than one more thing to remember.
     if not args.no_ioc:
         try:
             from detection import ioc
@@ -231,10 +204,23 @@ def cmd_detect(args):
     if args.yara and args.host:
         try:
             from detection.yara_scanner import scan_directory
+       
+            total = 0
             for os_name in ("windows", "linux"):
-                raw = _latest(evidence_dir(args.case, args.host, os_name) / "raw")
-                if raw:
-                    scan_directory(args.case, args.host, raw)
+                raw_root = evidence_dir(args.case, args.host, os_name) / "raw"
+                if not raw_root.is_dir():
+                    continue
+                runs = [d for d in sorted(raw_root.iterdir()) if d.is_dir()]
+                for run in (runs or [raw_root]):
+                    if not any(run.rglob("*")):
+                        log.warning("yara: %s is empty, skipping", run.name)
+                        continue
+                    result = scan_directory(args.case, args.host, run)
+                    total += result.get("scanned", 0)
+            if total == 0:
+                log.warning("yara: nothing was scanned. Either no evidence was "
+                            "collected, or the acquisition directories are "
+                            "empty -- this is NOT a clean result.")
         except ImportError as e:
             log.info("file YARA scan skipped: %s", e)
 
@@ -274,36 +260,21 @@ def cmd_rules(args):
 
 
 def cmd_register_memory(args):
-    """Record an evidence row for a dump acquired outside the framework.
-
-    The realistic Linux workflow: run avml over SSH, scp the image across, and
-    the database knows nothing about it. This hashes the file and registers
-    it, so chain of custody survives the manual path. If a .sha256 sidecar was
-    written on the target it is compared -- a 4 GB scp can truncate silently.
-    """
+  
     from acquisition.linux.avml_runner import register_dump
     return register_dump(args.case, args.host, args.dump,
                          acquired_utc=args.acquired)
 
 
 def cmd_clusters(args):
-    """Group detections by process.
-
-    A VIEW, not a detection pass: it reads `detections` and groups them, so it
-    can be re-run after any tuning change and never needs clearing.
-    """
+   
     from detection.cluster import show
     show(args.case, host=args.host, top=args.top,
          min_rules=args.min_rules, verbose=args.verbose)
 
 
 def cmd_coverage(args):
-    """Which rules CAN fire against this evidence, without running them.
-
-    A rule that ran and found nothing is a RESULT. A rule with nothing to scan
-    is a COLLECTION GAP. Mistaking the second for the first is how you report
-    a clean machine you never examined.
-    """
+    
     from collections import defaultdict
 
     from detection.engine import coverage
@@ -365,22 +336,278 @@ def cmd_report(args):
 
     from reporting.report_generator import generate
     path = generate(args.case, out / "report.html", analyst=args.analyst,
-                    host=args.host)
+                    host=args.host, pdf=args.pdf)
     print(f"\nreport: {path}")
+    if args.pdf and path.with_suffix(".pdf").exists():
+        print(f"pdf:    {path.with_suffix('.pdf')}")
 
     print(f"folder: {out}")
 
 
-# --------------------------------------------------------------------------
-# CLI
-#
-# WHY SUBCOMMANDS AND NOT FLAGS ON ONE COMMAND
-# --------------------------------------------
-# Each stage takes genuinely different arguments: acquire needs --source,
-# detect needs --rules, report needs --analyst. One flat command would accept
-# every flag for every stage and silently ignore the irrelevant ones.
-# Subcommands make `main.py acquire --help` show only what acquire uses.
-# --------------------------------------------------------------------------
+def cmd_ask(args):
+    """Ask the evidence a question. Optional: the framework works without it."""
+    from config import LLM_BACKEND
+
+    if LLM_BACKEND == "none":
+        print("No AI backend configured. This is OPTIONAL -- acquire, ingest,\n"
+              "detect and report all work without it.\n\n"
+              "  To enable (sends evidence data to a third-party API):\n"
+              "    set DFIR_LLM_BACKEND=gemini\n"
+              "    put GEMINI_API_KEY=... in .env\n")
+        return 1
+
+    from agent.hunt import ask, explain, triage
+    if args.triage_rule:
+        out = triage(args.triage_rule, args.case, verbose=args.verbose)
+    elif args.explain:
+        out = explain(args.explain, verbose=args.verbose)
+    elif args.question:
+        out = ask(args.question, case_id=args.case, verbose=args.verbose)
+    else:
+        print("give a question in quotes, --triage RULE_ID, or --explain ID")
+        return 1
+    print("\n" + out + "\n")
+    return 0
+
+
+def cmd_pipeline(args):
+  
+    log = logging.getLogger("pipeline")
+    ns = argparse.Namespace
+
+    # --simulate wraps the pipeline in ground truth: plant the attack chains
+    # FIRST, then score what fired against them at the end. The plant must run
+    # immediately before acquire -- with no reboot between -- or the memory
+    # rules have no resident process to see. The manifest is the answer key.
+    sim_script = str(Path(__file__).resolve().parent / "tests" /
+                     "attack_chain_simulation.py")
+    manifest = str(output_dir(args.case) / "sim_manifest.json")
+
+    def _simulate(_a):
+        cmd = [sys.executable, sim_script, "--run", "--case", args.case]
+        if getattr(args, "dangerous", False):
+            cmd.append("--dangerous")
+        if subprocess.run(cmd, cwd=str(Path(__file__).resolve().parent)
+                          ).returncode != 0:
+            raise RuntimeError("attack simulation failed to plant -- stopping "
+                               "before acquisition, since there would be "
+                               "nothing to validate against")
+
+    def _validate(_a):
+        # Never fatal: a low detection score is a RESULT to read, not a
+        # pipeline failure. The report still gets written.
+        subprocess.run([sys.executable, sim_script, "--validate", manifest,
+                        "--case", args.case],
+                       cwd=str(Path(__file__).resolve().parent))
+
+    stages = []
+    if args.simulate:
+        stages.append(("simulate", _simulate, None))
+    if args.platform == "linux":
+        if not args.uac:
+            log.error("--uac is required with --platform linux")
+            return 1
+        acquire = ("acquire", cmd_acquire_linux, ns(
+            case=args.case, host=args.host, uac=args.uac, avml=args.avml,
+            profile=args.profile, compress=args.compress,
+            min_free_gb=args.min_free_gb, dry_run=False))
+    else:
+        if not args.source:
+            log.error("--source is required with --platform windows (e.g. C:)")
+            return 1
+        acquire = ("acquire", cmd_acquire, ns(
+            case=args.case, host=args.host, source=args.source,
+            target="!SANS_Triage,Browsers", module="!EZParser",
+            plugin_set=args.plugin_set, min_free_gb=args.min_free_gb,
+            skip_memory=args.skip_memory, dry_run=False))
+    stages += [
+        acquire,
+        ("ingest", cmd_ingest, ns(
+            case=args.case, host=args.host, include_mft=args.include_mft)),
+        ("detect", cmd_detect, ns(
+            case=args.case, host=args.host, rules=None, window=args.window,
+            yara=args.yara, no_ioc=args.no_ioc)),
+    ]
+    if args.simulate:
+        stages.append(("validate", _validate, None))
+    stages.append(
+        ("report", cmd_report, ns(
+            case=args.case, host=args.host, analyst=args.analyst,
+            include_noise=False, pdf=args.pdf)))
+
+    skip = set(args.skip or [])
+    for name, fn, stage_args in stages:
+        if name in skip:
+            log.info("-- skipping %s (--skip %s)", name, name)
+            continue
+        log.info("%s\n== %s\n%s", "=" * 70, name.upper(), "=" * 70)
+        started = time.time()
+        try:
+            fn(stage_args)
+        except Exception:
+            log.exception("stage %r failed -- stopping here. Fix the problem, "
+                          "then re-run with --skip for the stages that "
+                          "already completed.", name)
+            return 1
+        log.info("-- %s ok, %.0fs", name, time.time() - started)
+
+    print(f"\nreport: {output_dir(args.case)}/report.html")
+    return 0
+
+def cmd_doctor(args):
+
+    import importlib.util
+    import os
+    import config
+
+    problems = warnings = 0
+
+    def line(state, label, detail="", hint=""):
+        nonlocal problems, warnings
+        print(f"  {ONE_OF[state]} {label:<16} {detail}")
+        if state == "miss":
+            problems += 1
+        elif state == "warn":
+            warnings += 1
+        if hint and state != "ok":
+            print(f"         -> {hint}")
+
+    def tool(label, path, hint):
+        if path and Path(path).exists():
+            line("ok", label, path)
+        elif path:
+            line("miss", label, f"configured but missing on disk: {path}", hint)
+        else:
+            line("miss", label, "not found", hint)
+
+    print(f"\n{'='*74}\n  minidfir doctor\n{'='*74}\n")
+    print(f"  python           {sys.executable}")
+    venv = sys.prefix != sys.base_prefix
+    line("ok" if venv else "warn", "virtualenv",
+         "active" if venv else "NOT ACTIVE",
+         r"run .\.venv\Scripts\Activate.ps1 -- without it python-dotenv is "
+         r"missing, .env is IGNORED, and every path below silently falls "
+         r"back to a default")
+
+    print("\n  -- external tools --------------------------------------------")
+    if os.name == "nt":
+        tool("KAPE", config.KAPE_EXE_PATH,
+             r"set KAPE_PATH in .env, or put kape.exe in tools\KAPE\ "
+             "-- disk triage is unavailable without it")
+        tool("WinPMEM", config.WINPMEM_EXE_PATH,
+             "set WINPMEM_PATH in .env -- memory acquisition is unavailable")
+        tool("MFTECmd", config.MFTECMD_PATH,
+             r"ships with KAPE at Modules\bin\ -- set KAPE_PATH and this "
+             "resolves itself; needed for --include-mft")
+    else:
+        tool("UAC", config.UAC_PATH,
+             "set UAC_PATH in .env -- disk triage is unavailable without it. "
+             "https://github.com/tclahr/uac")
+        tool("AVML", config.AVML_PATH,
+             "set AVML_PATH in .env -- memory acquisition is unavailable. "
+             "https://github.com/microsoft/avml")
+
+    cmd = config.VOLATILITY_CMD
+    if "-m" in cmd:
+        have = importlib.util.find_spec("volatility3") is not None
+        line("ok" if have else "miss", "volatility3",
+             "python -m volatility3.cli" if have else "not installed",
+             "pip install volatility3, or point VOL_PATH at a vol.py checkout")
+    else:
+        line("ok", "volatility3", " ".join(cmd))
+    line("ok" if config.VOLATILITY_SYMBOLS_DIR.exists() else "warn",
+         "vol symbols", str(config.VOLATILITY_SYMBOLS_DIR),
+         "no symbol cache -- volatility will download per run, or fail offline")
+
+    print("\n  -- data directories ------------------------------------------")
+    print(f"       DFIR_DATA_DIR "
+          f"{os.getenv('DFIR_DATA_DIR') or '(unset -- using per-user default)'}")
+    for label, path in (("database dir", config.DATABASE_PATH.parent),
+                        ("evidence", config.EVIDENCE_ROOT),
+                        ("output", config.OUTPUT_DIR)):
+        try:
+            path.mkdir(parents=True, exist_ok=True)
+            probe = path / ".minidfir_write_test"
+            probe.write_text("x")
+            probe.unlink()
+            line("ok", label, str(path))
+        except OSError as e:
+            line("miss", label, f"{path}  [{type(e).__name__}]",
+                 "not writable -- set DFIR_DATA_DIR to a path you own")
+
+    if config.DATABASE_PATH.exists():
+        mb = config.DATABASE_PATH.stat().st_size / 1e6
+        try:
+            from database.database import connection
+            with connection() as conn:
+                cases = conn.execute(
+                    "SELECT COUNT(DISTINCT case_id) FROM evidence").fetchone()[0]
+            line("ok", "database", f"{mb:,.0f} MB, {cases} case(s)")
+        except Exception as e:
+            line("miss", "database", f"unreadable: {type(e).__name__}",
+                 "schema may be stale -- run: minidfir init")
+    else:
+        line("warn", "database", f"not created yet: {config.DATABASE_PATH}",
+             "run: minidfir init")
+
+    print("\n  -- detection content -----------------------------------------")
+    yml = sorted(config.DETECTION_RULES_DIR.glob("*.y*ml"))
+    line("ok" if yml else "miss", "YAML rules",
+         f"{len(yml)} file(s) in {config.DETECTION_RULES_DIR}",
+         "the detection engine has nothing to run")
+    yar = sorted(config.YARA_RULES_DIR.rglob("*.yar*")) \
+        if config.YARA_RULES_DIR.exists() else []
+    have_yara = importlib.util.find_spec("yara") is not None
+    line("ok" if yar and have_yara else "warn", "YARA",
+         f"{len(yar)} rule file(s), yara-python "
+         f"{'installed' if have_yara else 'MISSING'}",
+         "only needed for --yara scans: pip install yara-python")
+
+    print("\n  -- AI assistant (optional) -----------------------------------")
+    backend = config.LLM_BACKEND
+    if backend == "none":
+        line("ok", "backend", "disabled -- `ask` is off, all else works")
+    elif backend == "gemini":
+        sdk = importlib.util.find_spec("google.genai") is not None
+        line("ok" if sdk else "miss", "google-genai",
+             "installed" if sdk else "missing", "pip install google-genai")
+        key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+        line("ok" if key else "miss", "API key",
+             f"present ({len(key)} chars)" if key else "GEMINI_API_KEY unset",
+             "add GEMINI_API_KEY=... to .env -- never commit it")
+        line("ok", "model", config.LLM_MODEL)
+        print("         note: free tier is 20 requests/day and one question "
+              "costs 3-5")
+    elif backend == "ollama":
+        try:
+            import requests
+            r = requests.get(config.LLM_BASE_URL.rstrip("/") + "/api/tags",
+                             timeout=4)
+            names = [m["name"] for m in r.json().get("models", [])]
+            line("ok", "ollama", f"{config.LLM_BASE_URL} -- {len(names)} model(s)")
+            line("ok" if config.LLM_MODEL in names else "warn", "model",
+                 config.LLM_MODEL if config.LLM_MODEL in names
+                 else f"{config.LLM_MODEL} not pulled",
+                 f"ollama pull {config.LLM_MODEL}")
+        except Exception:
+            line("miss", "ollama", f"unreachable at {config.LLM_BASE_URL}",
+                 "on the host: set OLLAMA_HOST=0.0.0.0:11434, restart ollama, "
+                 "and allow inbound TCP 11434 from the VM")
+    else:
+        line("miss", "backend", f"unknown value {backend!r}",
+             "expected: none | gemini | ollama")
+
+    print(f"\n{'='*74}")
+    if problems:
+        print(f"  {problems} problem(s), {warnings} warning(s) -- commands "
+              f"needing the missing pieces will fail")
+    elif warnings:
+        print(f"  ready, with {warnings} warning(s)")
+    else:
+        print("  all checks passed")
+    print()
+    return 1 if problems else 0
+
 def build_parser():
     p = argparse.ArgumentParser(
         prog="minidfir", description=__doc__,
@@ -394,6 +621,8 @@ def build_parser():
 
     sub.add_parser("init", help="create the database").set_defaults(
         func=cmd_init, case=None)
+    sub.add_parser("doctor", help="check tools, paths and AI backend before a case"
+    ).set_defaults(func=cmd_doctor, case=None)
 
     rl = sub.add_parser("rules", help="fetch and manage detection rulesets")
     rl.add_argument("--ruleset", nargs="*", default=None)
@@ -498,16 +727,106 @@ def build_parser():
     case_args(r)
     r.add_argument("--analyst", default="unspecified")
     r.add_argument("--include-noise", action="store_true")
+  
+    r.add_argument("--no-pdf", dest="pdf", action="store_false",
+                   help="skip the PDF and write only report.html. The HTML is "
+                        "always written first, so a missing browser costs you "
+                        "the PDF, never the report.")
     r.set_defaults(func=cmd_report)
+    pl = sub.add_parser("pipeline",
+                        help="acquire -> ingest -> detect -> report, one command")
+    case_args(pl, host_required=True)
+    pl.add_argument("--platform", choices=["windows", "linux"],
+                    default="windows")
+    pl.add_argument("--source", help="Windows: volume to triage, e.g. C:")
+    pl.add_argument("--uac", help="Linux: path to the uac script")
+    pl.add_argument("--avml", help="Linux: path to avml (omit to skip memory)")
+    pl.add_argument("--profile", default="ir_triage", help="Linux: UAC profile")
+    pl.add_argument("--compress", action="store_true",
+                    help="Linux: snappy-compress the memory image")
+    pl.add_argument("--analyst", default="unspecified")
+    pl.add_argument("--plugin-set", default="core")
+    pl.add_argument("--min-free-gb", type=float, default=None)
+    pl.add_argument("--skip-memory", action="store_true")
+    pl.add_argument("--include-mft", action="store_true")
+    pl.add_argument("--window", type=int, default=60)
+    pl.add_argument("--yara", action="store_true")
+    pl.add_argument("--no-ioc", action="store_true")
+    pl.add_argument("--no-pdf", dest="pdf", action="store_false",
+                    help="skip the PDF at the report stage")
+    pl.add_argument("--simulate", action="store_true",
+                    help="plant the attack chains before acquiring and score "
+                         "the detections against them after -- turns the run "
+                         "into a self-validating test. Run on a SNAPSHOT.")
+    pl.add_argument("--dangerous", action="store_true",
+                    help="with --simulate, also plant techniques that create a "
+                         "real privileged account (reversed by cleanup)")
+    pl.add_argument("--skip", nargs="*",
+                    choices=["simulate", "acquire", "ingest", "detect",
+                             "validate", "report"],
+                    help="stages already done, e.g. --skip acquire ingest")
+    pl.set_defaults(func=cmd_pipeline)
 
+    ak = sub.add_parser("ask", help="ask the evidence a question (AI, optional)")
+    case_args(ak)
+    ak.add_argument("question", nargs="?",
+                    help="plain-English question, in quotes")
+    ak.add_argument("--triage", dest="triage_rule", metavar="RULE_ID",
+                    help="false-positive triage for one rule, e.g. MDF-0001")
+    ak.add_argument("--explain", type=int, metavar="ARTIFACT_ID",
+                    help="explain one finding in plain language")
+    ak.set_defaults(func=cmd_ask)
+
+    cp = sub.add_parser("compare", help="diff detections between two cases")
+    case_args(cp)
+    cp.add_argument("--baseline", required=True, help="the clean case, e.g. CASE01")
+    cp.set_defaults(func=cmd_compare)
     return p
+
+def cmd_compare(args):
+   
+    from database.database import connection
+    with connection() as conn:
+        rows = conn.execute("""
+            SELECT d.rule_id, d.rule_title,
+                   SUM(a.case_id = ?) AS a_count,
+                   SUM(a.case_id = ?) AS b_count
+            FROM detections d JOIN v_artifacts a ON a.id = d.artifact_id
+            WHERE a.case_id IN (?, ?)
+            GROUP BY 1, 2 ORDER BY (b_count - a_count) DESC""",
+            (args.baseline, args.case, args.baseline, args.case)).fetchall()
+
+    if not rows:
+        print(f"no detections for {args.baseline!r} or {args.case!r}")
+        return 1
+
+    more    = [r for r in rows if r[3] > r[2]]
+    same    = [r for r in rows if r[2] and r[3] == r[2]]
+    fewer   = [r for r in rows if r[2] and r[3] < r[2]]
+
+    print(f"\n{'='*74}\n{args.baseline} vs {args.case}\n{'='*74}")
+    print(f"\n  FIRED MORE on {args.case} ({len(more)} rule(s)):")
+    for rid, title, a, b in more[:20]:
+        print(f"    +{b-a:<5} {rid:<24} {str(title)[:42]}")
+    print(f"\n  IDENTICAL on both -- environmental ({len(same)} rule(s)):")
+    for rid, title, a, b in same[:10]:
+        print(f"     {a:<5} {rid:<24} {str(title)[:42]}")
+    if fewer:
+        print(f"\n  FIRED FEWER ({len(fewer)} rule(s)) -- a rule cannot fire")
+        print(f"  LESS because you ADDED an attack. A non-trivial list here")
+        print(f"  means the two acquisitions are not a matched pair, only two")
+        print(f"  snapshots of the same host at different times. Use the")
+        print(f"  simulation's marker validation as ground truth instead.")
+        for rid, title, a, b in fewer[:10]:
+            print(f"    -{a-b:<5} {rid:<24} {str(title)[:42]}")
+    return 0
 
 
 def main():
     args = build_parser().parse_args()
     setup_logging(getattr(args, "case", None), args.verbose)
     try:
-        args.func(args)
+        return args.func(args) or 0
     except KeyboardInterrupt:
         logging.getLogger("main").warning("interrupted by operator")
         return 130

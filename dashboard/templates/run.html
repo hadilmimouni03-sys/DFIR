@@ -1,0 +1,224 @@
+{% extends "base.html" %}
+{% block heading %}Run investigation{% endblock %}
+
+{% block content %}
+
+<div class="two-col run-grid">
+
+  {# ------------------------------------------------------------- the form #}
+  <div class="panel" style="margin-top:0">
+    <h3>New acquisition
+      <span class="note">runs acquire &rarr; ingest &rarr; detect &rarr; report</span></h3>
+    <div class="body">
+      <form id="runform" onsubmit="return startRun(event)">
+
+        <div class="frow">
+          <label>Case ID</label>
+          <input class="inp" name="case" value="{{ prefill_case }}" required
+                 pattern="[A-Za-z0-9._-]+"
+                 title="letters, digits, dot, dash, underscore">
+        </div>
+
+        <div class="frow">
+          <label>Hostname</label>
+          <input class="inp" name="host" value="{{ prefill_host }}" required
+                 pattern="[A-Za-z0-9._-]+">
+        </div>
+
+        <div class="frow">
+          <label>Analyst</label>
+          <input class="inp" name="analyst" value="{{ prefill_analyst }}">
+        </div>
+
+        <div class="frow">
+          <label>Platform</label>
+          <div class="toggle">
+            <label class="tg">
+              <input type="radio" name="platform" value="windows"
+                     {{ 'checked' if host_platform == 'windows' }}
+                     onchange="switchPlatform()"> Windows
+            </label>
+            <label class="tg">
+              <input type="radio" name="platform" value="linux"
+                     {{ 'checked' if host_platform == 'linux' }}
+                     onchange="switchPlatform()"> Linux
+            </label>
+          </div>
+        </div>
+
+        <div id="win-only">
+          <div class="frow">
+            <label>Source volume</label>
+            <input class="inp" name="source" value="C:" placeholder="C:">
+          </div>
+          <label class="cb"><input type="checkbox" name="skip_memory"> Skip memory acquisition</label>
+        </div>
+
+        <div id="lnx-only" hidden>
+          <div class="frow">
+            <label>UAC script</label>
+            <input class="inp" name="uac" placeholder="/home/you/uac-3.1.0/uac">
+          </div>
+          <div class="frow">
+            <label>AVML binary</label>
+            <input class="inp" name="avml" placeholder="leave blank to skip memory">
+          </div>
+          <div class="frow">
+            <label>UAC profile</label>
+            <input class="inp" name="profile" value="ir_triage">
+          </div>
+          <label class="cb"><input type="checkbox" name="compress" checked> Compress the memory image</label>
+        </div>
+
+        <div class="fsep">Stages</div>
+        <label class="cb"><input type="checkbox" name="yara" checked> Scan files with YARA</label>
+        <label class="cb"><input type="checkbox" name="ioc" checked> Correlate against IOC feeds</label>
+        <label class="cb"><input type="checkbox" name="include_mft"> Ingest $MFT (large)</label>
+        <label class="cb"><input type="checkbox" name="pdf" checked> Render the PDF report</label>
+        <label class="cb"><input type="checkbox" name="dry_run"> Dry run &mdash; print the commands, collect nothing</label>
+
+        <div class="notice warn" style="margin:16px 0">
+          Acquisition needs administrator / root. If this dashboard was not
+          started with those rights, the memory stage will fail and be
+          recorded as a gap &mdash; the run continues.
+        </div>
+
+        <button class="btn primary" id="startbtn" type="submit">Start investigation</button>
+        <div id="formerr" class="notice warn" hidden style="margin-top:12px"></div>
+      </form>
+    </div>
+  </div>
+
+  {# ------------------------------------------------------------ live panel #}
+  <div class="panel" style="margin-top:0">
+    <h3>Progress <span class="note" id="runmeta">no run started</span></h3>
+    <div class="body">
+
+      <div class="stepper" id="stepper">
+        {% for s in ['acquire', 'ingest', 'detect', 'report'] %}
+          <div class="step pending" data-stage="{{ s }}">
+            <div class="dot"></div>
+            <div class="nm">{{ s }}</div>
+            <div class="el"></div>
+          </div>
+        {% endfor %}
+      </div>
+
+      <div id="runbanner" hidden></div>
+
+      <div class="console-head">
+        <span>Output</span>
+        <span>
+          <button class="btn ghost sm" id="stopbtn" onclick="stopRun()" hidden>Stop</button>
+        </span>
+      </div>
+      <pre class="console" id="console">Waiting for a run to start.</pre>
+
+    </div>
+  </div>
+
+</div>
+
+<script>
+let RUN_ID = {{ run_id | tojson }};
+let OFFSET = 0;
+let TIMER  = null;
+
+function switchPlatform() {
+  const linux = document.querySelector('input[name=platform]:checked').value === 'linux';
+  document.getElementById('win-only').hidden = linux;
+  document.getElementById('lnx-only').hidden = !linux;
+}
+
+async function startRun(ev) {
+  ev.preventDefault();
+  const btn = document.getElementById('startbtn');
+  const err = document.getElementById('formerr');
+  err.hidden = true;
+  btn.disabled = true;
+  btn.textContent = 'Starting...';
+
+  const body = new FormData(document.getElementById('runform'));
+  const res  = await fetch('/api/runs', {method: 'POST', body});
+  const data = await res.json();
+
+  if (!res.ok) {
+    err.textContent = data.detail || 'could not start';
+    err.hidden = false;
+    btn.disabled = false;
+    btn.textContent = 'Start investigation';
+    return false;
+  }
+  // The run id lives in the URL so a reload reattaches to the same job
+  // instead of orphaning it.
+  history.replaceState({}, '', '/run?id=' + data.id);
+  attach(data.id);
+  return false;
+}
+
+function attach(id) {
+  RUN_ID = id;
+  OFFSET = 0;
+  document.getElementById('console').textContent = '';
+  document.getElementById('startbtn').disabled = true;
+  document.getElementById('stopbtn').hidden = false;
+  poll();
+  TIMER = setInterval(poll, 2000);
+}
+
+async function stopRun() {
+  if (!RUN_ID) return;
+  await fetch('/api/runs/' + RUN_ID + '/stop', {method: 'POST'});
+}
+
+async function poll() {
+  if (!RUN_ID) return;
+
+  const st = await (await fetch('/api/runs/' + RUN_ID)).json();
+  document.getElementById('runmeta').textContent =
+      st.case + ' · ' + st.host + ' · ' + st.platform + ' · ' + st.elapsed + 's';
+
+  for (const step of document.querySelectorAll('.step')) {
+    const s = st.stages.find(x => x.name === step.dataset.stage);
+    step.className = 'step ' + (s ? s.status : 'pending');
+    step.querySelector('.el').textContent =
+        s && s.elapsed ? s.elapsed + 's' : '';
+  }
+
+  // Tail from our own byte cursor: the server holds no per-client state.
+  const lg = await (await fetch('/api/runs/' + RUN_ID + '/log?offset=' + OFFSET)).json();
+  if (lg.text) {
+    const box = document.getElementById('console');
+    const stick = box.scrollTop + box.clientHeight >= box.scrollHeight - 40;
+    box.textContent += lg.text;
+    OFFSET = lg.offset;
+    if (stick) box.scrollTop = box.scrollHeight;
+  }
+
+  if (st.status !== 'running') {
+    clearInterval(TIMER);
+    document.getElementById('stopbtn').hidden = true;
+    document.getElementById('startbtn').disabled = false;
+    banner(st);
+  }
+}
+
+function banner(st) {
+  const el = document.getElementById('runbanner');
+  el.hidden = false;
+  if (st.status === 'ok') {
+    el.className = 'notice good';
+    el.innerHTML = '<b>Run complete</b> in ' + st.elapsed + 's. ' +
+      '<a class="btn sm" href="/case/' + st.case + '/report.html" target="_blank">View report</a> ' +
+      '<a class="btn sm" href="/case/' + st.case + '/report.pdf">Download PDF</a> ' +
+      '<a class="btn sm ghost" href="/case/' + st.case + '">Open case</a>';
+  } else {
+    el.className = 'notice warn';
+    el.innerHTML = '<b>Run ' + st.status + '.</b> ' + (st.error || '');
+  }
+}
+
+switchPlatform();
+if (RUN_ID) attach(RUN_ID);
+</script>
+{% endblock %}

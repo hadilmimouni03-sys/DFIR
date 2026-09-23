@@ -4,6 +4,7 @@ import logging
 import ntpath
 from datetime import datetime, timedelta
 
+from config import is_own_output
 from database.database import clear_detections, connection, insert_detections
 from normalization.normalizer import CANONICAL
 
@@ -33,16 +34,7 @@ def _dt(ts):
 
 
 def download_then_execute(case_id, minutes=60, conn=None):
-    """MDF-C001 -- a browser downloaded a file, and the same host executed it
-    within N minutes.
-
-    The initial-access chain in one row: delivery and execution linked by name,
-    host and time. Individually MDF-0010 (a download) and MDF-0001 (execution
-    from Downloads) are weak signals. Together they are not.
-
-    Done in Python because basename extraction and a time-window join are both
-    clearer here than as SQL string surgery, and the download set is small.
-    """
+    
     A = _artifacts_view(conn)
 
     downloads = conn.execute(
@@ -101,6 +93,13 @@ SELECT s.id,
 FROM {A} s
 WHERE s.case_id = ? AND s.artifact_type = 'memory_process_scan'
   AND json_extract(s.raw_data,'$.PID') IS NOT NULL
+  -- A HIDDEN process is still RUNNING, so it has threads. A process that
+  -- merely EXITED between the two plugin runs leaves its structure in memory
+  -- with Threads = 0, and psscan finds it exactly like an unlinked one. On
+  -- CASE03 all 15 false positives had Threads = 0 (firefox, git, bash,
+  -- conhost) and the 16th was carving garbage: a one-character name with
+  -- 55,052,061 threads. Requiring a PLAUSIBLE thread count removes both.
+  AND CAST(json_extract(s.raw_data,'$.Threads') AS INTEGER) BETWEEN 1 AND 10000
   AND NOT EXISTS (
       SELECT 1 FROM {A} l
       WHERE l.case_id = s.case_id
@@ -119,11 +118,19 @@ def unlinked_process(case_id, conn=None):
 
     Costs nothing extra: you already run both plugins.
 
-    KNOWN FALSE POSITIVE: a process that exited between the two plugin runs
-    appears here too. psscan takes far longer than pslist, so short-lived
-    processes (git, conhost, SearchProtocolHost) show up routinely. Treat this
-    as a lead, not a verdict -- a real hidden process is still RUNNING and
-    usually has network connections in netscan.
+    THE EXITED-PROCESS FALSE POSITIVE, and how it is filtered. A process that
+    exited between the two plugin runs appears here too: psscan takes far
+    longer than pslist, so short-lived processes (git, conhost, firefox tabs)
+    showed up routinely -- 15 of 16 hits on CASE03.
+
+    Volatility's psscan output has no ExitTime column, so the exit cannot be
+    read directly. What it does have is Threads, and that is sufficient: a
+    hidden process is still RUNNING and therefore has threads, while a dead
+    one has zero. The query below requires a plausible thread count, which
+    also drops carved garbage (one hit had 55,052,061 threads).
+
+    Still a lead rather than a verdict -- a real hidden process usually also
+    has network connections in netscan.
     """
     A = _artifacts_view(conn)
     rows = [(aid, f"pid {pid} ({name}) present in psscan, absent from pslist")
@@ -217,6 +224,11 @@ def sysmon_timestomp(case_id, conn=None):
         image = str(d.get("Image", "")).lower()
         target = str(d.get("TargetFilename", "")).lower()
 
+       
+        if is_own_output(target):
+            benign += 1
+            continue
+
         if any(x in image for x in _TIMESTOMP_BENIGN_IMAGE):
             benign += 1
             continue
@@ -236,14 +248,11 @@ def sysmon_timestomp(case_id, conn=None):
                  "timestamp-preserving software, %d flagged",
                  examined, benign, len(rows))
 
-    # HIGH, not critical: even tightened, this technique has enough legitimate
-    # uses that a critical would overstate it.
     return _emit(conn, case_id, rows, "MDF-C003",
                  "File creation time rewritten by an unexpected process",
                  "high", 60, ["T1070.006"])
 
 
-# --------------------------------------------------------------------------
 def sysmon_process_chain(case_id, depth_minutes=5, conn=None):
   
     A = _artifacts_view(conn)
@@ -287,24 +296,10 @@ def sysmon_process_chain(case_id, depth_minutes=5, conn=None):
 
 
 
-# ==========================================================================
-# MEMORY CORRELATIONS
-#
-# Everything below compares ROWS -- counting instances, joining a child to
-# its parent, comparing two fields on the same row. The YAML engine compares
-# a field to a LITERAL, so none of this can be a rule.
-#
-# These fill the gaps found by auditing which artifact types no rule consumed:
-# pstree and lsmod were producing rows nothing queried.
-# ==========================================================================
-
-# Windows starts exactly one of each of these. A second instance is one of the
-# oldest and most reliable memory-forensics findings.
 _SINGLETON = {"lsass.exe": 1, "services.exe": 1, "wininit.exe": 1,
               "smss.exe": 2, "winlogon.exe": 2, "csrss.exe": 2}
 
-# Expected parent for core Windows processes. A mismatch is masquerading or
-# process hollowing.
+
 _EXPECTED_PARENT = {
     "lsass.exe":    {"wininit.exe"},
     "services.exe": {"wininit.exe"},
@@ -317,7 +312,6 @@ _EXPECTED_PARENT = {
 
 
 def _process_rows(conn, case_id, artifact_type="memory_process"):
-    """(artifact_id, pid, ppid, name) for every process artifact."""
     A = _artifacts_view(conn)
     out = []
     for aid, raw in conn.execute(
@@ -331,20 +325,17 @@ def _process_rows(conn, case_id, artifact_type="memory_process"):
         name = (d.get("ImageFileName") or d.get("COMM") or d.get("Name") or "")
         if pid in (None, ""):
             continue
+        try:
+            if int(d.get("Threads") or 0) == 0:
+                continue
+        except (TypeError, ValueError):
+            pass
         out.append((aid, str(pid), str(d.get("PPID", "")), str(name).lower()))
     return out
 
 
 def duplicate_singleton_process(case_id, conn=None):
-    """MDF-C005 -- more than one instance of a process Windows starts once.
-
-    Requires COUNTING, which the YAML engine cannot do: its operators evaluate
-    one row at a time.
-
-    Caveat worth knowing before acting: a dump taken during logon or a fast
-    user switch can legitimately show a second winlogon or csrss, which is why
-    those have a threshold of 2 rather than 1.
-    """
+   
     rows = _process_rows(conn, case_id)
     if not rows:
         return 0
@@ -369,16 +360,7 @@ def duplicate_singleton_process(case_id, conn=None):
 
 
 def unexpected_parent_process(case_id, conn=None):
-    """MDF-C006 -- a core Windows process with the wrong parent.
-
-    Needs the PARENT'S NAME, and a pstree row carries only a PPID -- so this
-    is a join between two process rows. lsass.exe parented by anything other
-    than wininit.exe is the classic case.
-
-    PID REUSE is the false positive here: on a long-uptime host the recorded
-    PPID may now belong to an unrelated process. Treat a hit as a lead and
-    check the parent's start time against the child's.
-    """
+  
     rows = _process_rows(conn, case_id)
     by_pid = {pid: name for _a, pid, _pp, name in rows}
 
@@ -389,7 +371,7 @@ def unexpected_parent_process(case_id, conn=None):
             continue
         parent = by_pid.get(ppid)
         if parent is None:
-            continue                      # orphan -- MDF-C007 handles that
+            continue                      
         if parent not in expected:
             hits.append((aid, f"{name} (pid {pid}) parented by {parent} "
                               f"(pid {ppid}); expected "
@@ -401,17 +383,10 @@ def unexpected_parent_process(case_id, conn=None):
 
 
 def orphaned_process(case_id, conn=None):
-    """MDF-C007 -- a process whose parent PID does not exist in pslist.
-
-    Common and usually benign: the parent exited normally. It matters when the
-    orphan is itself suspicious, so this is scored as CONTEXT that raises the
-    aggregate score of a process another rule already flagged, rather than an
-    alert on its own.
-    """
+   
     rows = _process_rows(conn, case_id)
     known = {pid for _a, pid, _pp, _n in rows}
 
-    # roots legitimately have no parent in the list
     roots = {"0", "4", "1", ""}
     hits = [(aid, f"{name} (pid {pid}) has parent pid {ppid}, which is not in "
                   f"the process list")
@@ -423,17 +398,15 @@ def orphaned_process(case_id, conn=None):
                  "low", 15, [])
 
 
+def _binary_leaf(path):
+   
+    name = str(path).replace("/", "\\").strip('"').split("\\")[-1]
+    parts = name.split()
+    return (parts[0] if parts else name).rsplit(".", 1)[0]
+
+
 def service_binary_mismatch(case_id, conn=None):
-    """MDF-C008 -- the running service binary differs from its registry config.
-
-    svcscan reports BOTH: 'Binary' is what the service is actually running,
-    'Binary (Registry)' is what the configuration says. Comparing two fields
-    on the same row is field-vs-field, so it cannot be a YAML rule.
-
-    This is the whole reason memory svcscan is worth having alongside the
-    registry Services artifacts: from disk there is only ONE value to look at,
-    so a mismatch is invisible.
-    """
+ 
     A = _artifacts_view(conn)
     hits = []
     for aid, raw in conn.execute(
@@ -447,11 +420,16 @@ def service_binary_mismatch(case_id, conn=None):
         configured = str(d.get("Binary (Registry)") or "").strip().lower()
         if not running or not configured:
             continue
-        # svchost-hosted services list the host process as Binary and the real
-        # command in the registry value -- not a mismatch, just how they work
+
+      
+        if running.startswith(("\\driver\\", "\\filesystem\\")):
+            continue
+
+      
         if "svchost.exe" in running and "svchost.exe" in configured:
             continue
-        if running.split("\\")[-1] != configured.split("\\")[-1]:
+
+        if _binary_leaf(running) != _binary_leaf(configured):
             hits.append((aid, f"{d.get('Name')}: running {d.get('Binary')} but "
                               f"registry says {d.get('Binary (Registry)')}"))
 
@@ -460,7 +438,6 @@ def service_binary_mismatch(case_id, conn=None):
                  "critical", 80, ["T1543.003", "T1036.005"])
 
 
-# --------------------------------------------------------------------------
 _BURST = """
 SELECT a.host, SUBSTR(e.ts_utc, 1, 13) AS hour, COUNT(*) AS n
 FROM events e JOIN {A} a ON a.id = e.artifact_id
@@ -472,11 +449,7 @@ GROUP BY 1, 2 HAVING n >= ? ORDER BY n DESC
 
 
 def execution_bursts(case_id, threshold=25):
-    """Hours with an unusual number of executions.
-
-    Returned, NOT written to detections: a burst is a triage hint, not
-    evidence of anything.
-    """
+   
     with connection() as conn:
         A = _artifacts_view(conn)
         return conn.execute(_BURST.format(A=A), (case_id, threshold)).fetchall()

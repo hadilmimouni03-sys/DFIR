@@ -1,0 +1,103 @@
+{% extends "base.html" %}
+{% block heading %}Coverage{% endblock %}
+
+{% block content %}
+
+<div class="legend-bar">
+  <span class="lbl">Legend</span>
+  <span class="cell none">&nbsp;</span> Not covered
+  <span class="cell clean">&nbsp;</span> Covered &mdash; clean
+  <span class="cell h1">&nbsp;</span> 1&ndash;2 hits
+  <span class="cell h3">&nbsp;</span> 3&ndash;9
+  <span class="cell h10">&nbsp;</span> 10&ndash;29
+  <span class="cell h30">&nbsp;</span> 30+
+</div>
+
+{# The four states are the whole point. "We never looked" and "we looked and
+   it was clean" produce the same zero, and collapsing them into one grey cell
+   is the most misleading thing an ATT&CK heatmap can do. #}
+<div class="notice info" style="margin-top:12px">
+  <b>{{ matrix.detected }}</b> technique(s) detected,
+  <b>{{ matrix.clean }}</b> examined and clean, out of
+  {{ matrix.total_techniques }} the framework maps. An outlined cell means no
+  rule covers it &mdash; not that the host is clean of it.
+</div>
+
+<div class="panel">
+  <h3>MITRE ATT&amp;CK &mdash; Enterprise</h3>
+  <div class="matrix-scroll">
+    <div class="matrix">
+      {% for col in matrix.columns %}
+      <div class="tcol">
+        <div class="thead-cell">
+          <div class="tname">{{ col.label }}</div>
+          <div class="tcount">{{ col.fired }} fired / {{ col.cells | length }}</div>
+        </div>
+        {% for c in col.cells %}
+          <div class="cell {{ c.state }}" title="{{ c.id }} {{ c.name }}{% if c.count %} — {{ c.count }} hits{% elif c.state == 'clean' %} — examined, clean{% else %} — not covered{% endif %}">
+            <div class="tid">{{ c.id }}</div>
+            <div class="tnm">{{ c.name }}</div>
+            {% if c.count %}<div class="tct">{{ "{:,}".format(c.count) }}</div>{% endif %}
+          </div>
+        {% endfor %}
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+</div>
+
+<div class="two-col" style="margin-top:18px">
+
+  <div class="panel" style="margin-top:0">
+    <h3>Detection rulesets <span class="note">what ran, and under what licence</span></h3>
+    <table>
+      <thead><tr><th>Ruleset</th><th>Version</th><th style="text-align:right">Rules</th>
+                 <th>Fetched</th><th>Licence</th></tr></thead>
+      <tbody>
+        {% for r in rulesets %}
+        <tr>
+          <td class="mono" style="color:var(--accent)">{{ r.name }}</td>
+          <td class="mono">{{ r.version }}</td>
+          <td class="num">{% if r.translated %}{{ r.translated }}{% else %}{{ r.total or r.file_rules }}{% endif %}</td>
+          <td class="ts">{{ r.fetched or 'not recorded' }}</td>
+          <td style="font-size:11.5px;color:var(--muted)">{{ r.licence or '—' }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  <div class="panel" style="margin-top:0">
+    <h3>Collection gaps
+      <span class="note">artifact types absent &rarr; rules that never ran</span></h3>
+    {% if not gaps.blocked %}
+      <div class="notice good" style="margin:16px">
+        <b>No collection gaps.</b> Every applicable rule had something to read.
+      </div>
+    {% else %}
+    <table>
+      <thead><tr><th>Artifact type not collected</th>
+                 <th style="text-align:right">Rules blocked</th><th>Rule IDs</th></tr></thead>
+      <tbody>
+        {% for g in gaps.blocked %}
+        <tr>
+          <td class="mono">{{ g.types }}</td>
+          <td class="num">{{ g.count }}</td>
+          <td class="mono" style="font-size:11px;color:var(--muted)">
+            {{ g.ids[:6] | join(', ') }}{% if g.ids|length > 6 %} +{{ g.ids|length - 6 }}{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% endif %}
+    <div class="tfoot">
+      {{ gaps.runnable }} rule(s) were applicable and ran.
+      {{ gaps.not_applicable }} target a different operating system and are
+      excluded rather than counted as a gap &mdash; a Linux rule on a Windows
+      host is not a collection failure. A finding of &ldquo;none&rdquo; from a
+      rule that never ran would be misleading.
+    </div>
+  </div>
+
+</div>
+{% endblock %}

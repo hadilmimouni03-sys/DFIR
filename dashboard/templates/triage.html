@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+{% block heading %}Triage Queue{% endblock %}
+
+{% block content %}
+
+<div class="notice info">
+  <b>This is a ranking, not a verdict</b> &mdash; it returns the top
+  {{ shown }} whether or not anything is wrong. Score sums each
+  <b>distinct rule</b>&rsquo;s own weight, so one rule firing repeatedly counts
+  once; several independent rules on one process is what moves it up the list.
+  It does not confirm malicious activity.
+</div>
+
+{% if not clusters %}
+  <div class="panel"><div class="empty">
+    No process carries {{ min_rules }} or more distinct rules in this case.
+  </div></div>
+{% endif %}
+
+{% for c in clusters %}
+<div class="panel cluster" style="margin-top:14px">
+  <div class="chead">
+    <div class="rank">#{{ c.rank }}</div>
+
+    {# Raw score, not normalised to 0-100. 420 means "eight independent rules
+       agreed"; rescaling it to 94 would throw away the only thing the number
+       tells you. #}
+    <div class="score {{ c.severity }}">{{ c.score }}</div>
+
+    <div class="who">
+      <div class="nm mono">{{ c.name.split('\\')[-1] }}
+        <span class="pid">PID {{ c.pid }}</span></div>
+      <div class="path mono">{{ c.name }}</div>
+      {% if c.names | length > 1 %}
+        <div class="path mono dim">+{{ c.names|length - 1 }} more path(s) under the same identity</div>
+      {% endif %}
+    </div>
+
+    <div class="meta">
+      <span class="pill {{ c.severity }}">{{ c.severity }}</span>
+      <span class="rules">{{ c.rule_count }} rule{{ '' if c.rule_count == 1 else 's' }}</span>
+      {% for t in c.attack[:4] %}<span class="tag">{{ t }}</span>{% endfor %}
+    </div>
+  </div>
+
+  <table>
+    <thead>
+      <tr><th class="mono">Rule ID</th><th>Title</th><th>Severity</th>
+          <th>When (UTC)</th><th>Matched on</th></tr>
+    </thead>
+    <tbody>
+      {% for h in c.hits[:8] %}
+      <tr>
+        <td class="mono" style="color:var(--accent)">{{ h.rule_id }}</td>
+        <td>{{ h.title }}</td>
+        <td><span class="pill {{ h.severity }}">{{ h.severity }}</span></td>
+        <td class="ts">{{ h.timestamp }}</td>
+        <td class="mono cmd">{{ (h.matched_on or h.description or '')[:90] }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% if c.hits | length > 8 %}
+    <div class="tfoot">{{ c.hits|length - 8 }} further hit(s) on this process.</div>
+  {% endif %}
+</div>
+{% endfor %}
+
+{% if total > shown %}
+<div class="tfoot" style="margin-top:14px">
+  Showing {{ shown }} of {{ "{:,}".format(total) }} processes carrying
+  {{ min_rules }}+ distinct rules.
+</div>
+{% endif %}
+
+{% endblock %}

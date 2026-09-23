@@ -129,7 +129,9 @@ match:
 exclude:
   - field: description
     contains_any: ["chrome.exe", "msedge.exe", "firefox.exe", "java.exe",
-                   "javaw.exe", "devenv.exe", "Code.exe", "MsMpEng.exe"]
+                   "javaw.exe", "devenv.exe", "Code.exe", "MsMpEng.exe",
+                   "dotnet.exe", "w3wp.exe", "MSBuild.exe", "ServiceHub",
+                   "claude.exe", "Teams.exe", "slack.exe", "Discord.exe"]
 
 ---
 id: MDM-W006
@@ -400,6 +402,33 @@ exclude:
 # ==========================================================================
 
 ---
+id: MDM-L014
+title: Process masquerading as a Linux kernel thread
+severity: high
+score: 65
+attack: [T1036.005, T1134]
+description: >
+  Kernel threads are shown by ps in square brackets -- [kworker/0:1],
+  [kthreadd], [ksoftirqd/0] -- and they always run as root, uid 0. A process
+  using one of those names with a real user's uid is not a kernel thread; it
+  is a userland process wearing the name because nobody looks twice at
+  [kworker] in a process list.
+
+  THIS RULE WAS FILED AS MDM-W009 (WINDOWS) UNTIL IT WAS TESTED. Its title
+  claimed "system process running under an unexpected user" on Windows, but
+  the regex only ever matched Linux kernel-thread names and a uid= field --
+  neither of which appears anywhere in Windows pslist output, which carries
+  no user column at all. It could not fire on Windows evidence under any
+  circumstances, while being counted as Windows coverage. The Windows
+  equivalent is now MDM-W009, which compares the command-line path instead.
+scope:
+  artifact_type: [memory_process, memory_process_scan]
+match:
+  all:
+    - field: description
+      regex: "(?i)\\[k(worker|threadd|softirqd|swapd)[^\\]]*\\].*uid=[1-9]"
+
+---
 id: MDM-L013
 title: Running process holds a deleted executable
 severity: critical
@@ -475,18 +504,32 @@ match:
 
 ---
 id: MDM-W009
-title: System process running under an unexpected user
-severity: high
-score: 65
-attack: [T1036.005, T1134]
+title: Core Windows process running from outside the system directory
+severity: critical
+score: 80
+attack: [T1036.005]
 description: >
-  Core Windows processes run as SYSTEM. One of these names running as a
-  normal user is a masquerade, not a system process.
-  Linux equivalent included: a process claiming to be a kernel thread
-  (bracketed name) but running with a real UID.
+  svchost.exe, lsass.exe and their peers ship in System32 and run from
+  nowhere else. A process using one of those names from Temp, AppData,
+  ProgramData or any other writable location is a masquerade: the name is
+  chosen to look ordinary in a process list.
+
+  WHY THIS READS THE COMMAND LINE AND NOT THE PROCESS LIST. pslist and
+  psscan record only ImageFileName -- "svchost.exe" -- with no path and no
+  user, so neither can tell a real svchost from a copy in Temp. The cmdline
+  plugin records the full invocation, which is the only place in a memory
+  dump where the path exists.
+
+  MATCHING IS DELIBERATELY LIMITED TO DRIVE-LETTER PATHS. The genuine
+  early-boot processes appear as "\\SystemRoot\\System32\\smss.exe",
+  "%SystemRoot%\\system32\\csrss.exe", or a bare "wininit.exe" with no path
+  at all. An earlier version of this rule flagged all thirteen of them.
+  Requiring an explicit X:\\ path that is not X:\\Windows\\ keeps those out
+  while still catching the realistic case -- a binary dropped in a
+  user-writable directory.
 scope:
-  artifact_type: [memory_process, memory_process_scan]
+  artifact_type: [memory_cmdline]
 match:
-  any:
+  all:
     - field: description
-      regex: "(?i)\\[k(worker|threadd|softirqd|swapd)[^\\]]*\\].*uid=[1-9]"
+      regex: "(?i)\\b(?:svchost|lsass|services|winlogon|wininit|smss|csrss|spoolsv|taskhostw|dllhost|conhost)\\.exe pid=\\d+: \"?(?![A-Z]:\\\\Windows\\\\)[A-Z]:\\\\"

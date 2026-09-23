@@ -21,17 +21,12 @@ VALID_TACTICS = {
 TECHNIQUES = {
     # --- credential access ---
     "T1003.001": "OS Credential Dumping: LSASS Memory",
-    "T1003.002": "OS Credential Dumping: Security Account Manager",
-    "T1003.003": "OS Credential Dumping: NTDS",
     "T1003.008": "OS Credential Dumping: /etc/passwd and /etc/shadow",
-    "T1552.001": "Unsecured Credentials: Credentials In Files",
 
     # --- execution ---
     "T1059.001": "Command and Scripting Interpreter: PowerShell",
     "T1059.004": "Command and Scripting Interpreter: Unix Shell",
     "T1204.002": "User Execution: Malicious File",
-    "T1569.002": "System Services: Service Execution",
-    "T1620":     "Reflective Code Loading",
 
     # --- persistence ---
     "T1053.003": "Scheduled Task/Job: Cron",
@@ -41,7 +36,6 @@ TECHNIQUES = {
     "T1136.001": "Create Account: Local Account",
     "T1543.002": "Create or Modify System Process: Systemd Service",
     "T1543.003": "Create or Modify System Process: Windows Service",
-    "T1546.003": "Event Triggered Execution: WMI Event Subscription",
     "T1546.004": "Event Triggered Execution: Unix Shell Configuration Modification",
     "T1547.001": "Boot or Logon Autostart Execution: Registry Run Keys / Startup Folder",
     "T1547.006": "Boot or Logon Autostart Execution: Kernel Modules and Extensions",
@@ -57,12 +51,15 @@ TECHNIQUES = {
     "T1055.001": "Process Injection: Dynamic-link Library Injection",
     "T1055.002": "Process Injection: Portable Executable Injection",
     "T1070.001": "Indicator Removal: Clear Windows Event Logs",
+    # Referenced by TACTICS and by COVERAGE["journal"], but never named --
+    # so the Navigator layer and the coverage grid showed a bare technique ID
+    # with no label wherever a Linux log-clearing rule fired.
+    "T1070.002": "Indicator Removal: Clear Linux or Mac System Logs",
     "T1070.003": "Indicator Removal: Clear Command History",
     "T1070.004": "Indicator Removal: File Deletion",
     "T1070.006": "Indicator Removal: Timestomp",
     "T1218.010": "System Binary Proxy Execution: Regsvr32",
     "T1218.011": "System Binary Proxy Execution: Rundll32",
-    "T1222.002": "File and Directory Permissions Modification: Linux and Mac",
     "T1562.001": "Impair Defenses: Disable or Modify Tools",
     "T1574.001": "Hijack Execution Flow: DLL Search Order Hijacking",
     "T1574.006": "Hijack Execution Flow: Dynamic Linker Hijacking",
@@ -74,10 +71,7 @@ TECHNIQUES = {
 
     # --- lateral movement ---
     "T1021.002": "Remote Services: SMB/Windows Admin Shares",
-    "T1021.006": "Remote Services: Windows Remote Management",
 
-    # --- collection ---
-    "T1560.001": "Archive Collected Data: Archive via Utility",
 
     # --- command and control ---
     "T1071":     "Application Layer Protocol",
@@ -85,10 +79,12 @@ TECHNIQUES = {
     "T1071.004": "Application Layer Protocol: DNS",
     "T1090":     "Proxy",
     "T1105":     "Ingress Tool Transfer",
-    "T1572":     "Protocol Tunneling",
 
     # --- initial access ---
     "T1078.003": "Valid Accounts: Local Accounts",
+    # Same omission as T1070.002: COVERAGE["auth_log"] maps to it, so a
+    # failed-login finding on Linux had no readable name.
+    "T1110":     "Brute Force",
     "T1566.001": "Phishing: Spearphishing Attachment",
 
     # --- resource development ---
@@ -116,14 +112,42 @@ TECHNIQUES = {
 
     # --- impact ---
     "T1490":     "Inhibit System Recovery",
+
+    # --- techniques this framework TARGETS but could not name -------------
+    # sigma_translator.mapped_techniques() returns 81 ids: the union of the
+    # hand-written rules' attack tags and COVERAGE. Those 81 are the declared
+    # scope -- the allowlist that decides which Sigma rules are translated at
+    # all. 21 of them had no entry here, so name() returned the bare id and
+    # tactics() returned ["unknown"], which drops them out of the chain in
+    # reporting/summary.py and out of the tactic count that sets the risk
+    # band. A technique we deliberately chose to detect, rendering as an
+    # unlabelled id, is a self-inflicted gap rather than an out-of-scope stray.
+    "T1021.001": "Remote Services: Remote Desktop Protocol",
+    "T1047":     "Windows Management Instrumentation",
+    "T1052.001": "Exfiltration Over Physical Medium: Exfiltration over USB",
+    "T1059.003": "Command and Scripting Interpreter: Windows Command Shell",
+    "T1078":     "Valid Accounts",
+    "T1091":     "Replication Through Removable Media",
+    "T1112":     "Modify Registry",
+    "T1197":     "BITS Jobs",
+    "T1200":     "Hardware Additions",
+    "T1486":     "Data Encrypted for Impact",
+    "T1489":     "Service Stop",
+    "T1518.001": "Software Discovery: Security Software Discovery",
+    "T1546.008": "Event Triggered Execution: Accessibility Features",
+    "T1546.012": "Event Triggered Execution: Image File Execution Options Injection",
+    "T1547":     "Boot or Logon Autostart Execution",
+    "T1548.002": "Abuse Elevation Control Mechanism: Bypass User Account Control",
+    "T1550.002": "Use Alternate Authentication Material: Pass the Hash",
+    "T1553.005": "Subvert Trust Controls: Mark-of-the-Web Bypass",
+    "T1558.003": "Steal or Forge Kerberos Tickets: Kerberoasting",
+    "T1564.004": "Hide Artifacts: NTFS File Attributes",
+    "T1574.002": "Hijack Execution Flow: DLL Side-Loading",
 }
 
 TACTICS = {
     "T1003.001": ["credential-access"],
-    "T1003.002": ["credential-access"],
-    "T1003.003": ["credential-access"],
     "T1003.008": ["credential-access"],
-    "T1552.001": ["credential-access"],
     "T1110":     ["credential-access"],          
     "T1040":     ["credential-access", "discovery"],
 
@@ -131,7 +155,6 @@ TACTICS = {
     "T1059.004": ["execution"],
     "T1204.001": ["execution"],
     "T1204.002": ["execution"],
-    "T1569.002": ["execution"],
 
     "T1053.003": ["execution", "persistence", "privilege-escalation"],
     "T1053.005": ["execution", "persistence", "privilege-escalation"],
@@ -140,7 +163,6 @@ TACTICS = {
     "T1136.001": ["persistence"],
     "T1543.002": ["persistence", "privilege-escalation"],
     "T1543.003": ["persistence", "privilege-escalation"],
-    "T1546.003": ["persistence", "privilege-escalation"],
     "T1546.004": ["persistence", "privilege-escalation"],
     "T1547.001": ["persistence", "privilege-escalation"],
     "T1547.006": ["persistence", "privilege-escalation"],
@@ -167,23 +189,19 @@ TACTICS = {
     "T1070.006": ["defense-evasion"],
     "T1218.010": ["defense-evasion"],
     "T1218.011": ["defense-evasion"],
-    "T1222.002": ["defense-evasion"],
     "T1562.001": ["defense-evasion"],
     "T1564":     ["defense-evasion"],
     "T1574.001": ["persistence", "privilege-escalation", "defense-evasion"],
     "T1574.006": ["persistence", "privilege-escalation", "defense-evasion"],
 
-    "T1620":     ["defense-evasion"],
 
     "T1018":     ["discovery"],
     "T1087.002": ["discovery"],
     "T1482":     ["discovery"],
 
     "T1021.002": ["lateral-movement"],
-    "T1021.006": ["lateral-movement"],
 
     "T1056.001": ["collection", "credential-access"],
-    "T1560.001": ["collection"],
 
     "T1071":     ["command-and-control"],
     "T1071.001": ["command-and-control"],
@@ -191,7 +209,6 @@ TACTICS = {
     "T1090":     ["command-and-control"],
     "T1105":     ["command-and-control"],
     "T1571":     ["command-and-control"],
-    "T1572":     ["command-and-control"],
 
     "T1078.003": ["initial-access", "persistence", "privilege-escalation",
                   "defense-evasion"],
@@ -201,6 +218,30 @@ TACTICS = {
     "T1030":     ["exfiltration"],
     "T1048":     ["exfiltration"],
     "T1490":     ["impact"],
+
+
+    "T1021.001": ["lateral-movement"],
+    "T1047":     ["execution"],
+    "T1052.001": ["exfiltration"],
+    "T1059.003": ["execution"],
+    "T1078":     ["defense-evasion", "persistence", "privilege-escalation",
+                  "initial-access"],
+    "T1091":     ["initial-access", "lateral-movement"],
+    "T1112":     ["defense-evasion"],
+    "T1197":     ["defense-evasion", "persistence"],
+    "T1200":     ["initial-access"],
+    "T1486":     ["impact"],
+    "T1489":     ["impact"],
+    "T1518.001": ["discovery"],
+    "T1546.008": ["persistence", "privilege-escalation"],
+    "T1546.012": ["persistence", "privilege-escalation"],
+    "T1547":     ["persistence", "privilege-escalation"],
+    "T1548.002": ["defense-evasion", "privilege-escalation"],
+    "T1550.002": ["defense-evasion", "lateral-movement"],
+    "T1553.005": ["defense-evasion"],
+    "T1558.003": ["credential-access"],
+    "T1564.004": ["defense-evasion"],
+    "T1574.002": ["defense-evasion", "persistence", "privilege-escalation"],
 }
 
 

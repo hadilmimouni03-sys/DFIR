@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MiniDFIR &mdash; {% block title %}{{ case_id }}{% endblock %}</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+
+<aside class="sidebar">
+  <div class="brand">
+    <div class="dot"></div>
+    <div>
+      <h1>MiniDFIR</h1>
+      <div class="ver">v0.9.4</div>
+    </div>
+  </div>
+
+  <div class="case-block">
+    <div class="label">Active case</div>
+    <select onchange="location.href='/case/' + this.value">
+      {% for c in all_cases %}
+        <option value="{{ c.case_id }}" {% if c.case_id == case_id %}selected{% endif %}>
+          {{ c.case_id }}
+        </option>
+      {% endfor %}
+    </select>
+    <div class="meta">
+      {{ hosts | join(', ') if hosts else 'no host recorded' }}<br>
+      <span class="sub">{{ os }}</span><br>
+      <span class="sub">{{ span_start[:10] }} &rarr; {{ span_end[:10] }}</span>
+    </div>
+  </div>
+
+  <nav class="nav">
+    {% set p = page | default('overview') %}
+    <a href="/case/{{ case_id }}"            class="{{ 'active' if p == 'overview'   }}">Overview</a>
+    <a href="/case/{{ case_id }}/detections" class="{{ 'active' if p == 'detections' }}">Detections</a>
+    <a href="/case/{{ case_id }}/triage"     class="{{ 'active' if p == 'triage'     }}">Triage Queue</a>
+    <a href="/case/{{ case_id }}/coverage"   class="{{ 'active' if p == 'coverage'   }}">Coverage</a>
+    <div class="nav-sep"></div>
+    <a href="/run?case={{ case_id }}"        class="{{ 'active' if p == 'run'        }}">Run investigation</a>
+  </nav>
+
+  <div class="foot">
+    <span class="ok">&#9679;</span> {{ analyst }}
+  </div>
+</aside>
+
+<div class="main">
+  <div class="topbar">
+    <h2>{% block heading %}Overview{% endblock %}</h2>
+    <div class="right">
+      <span>Last acquired: {{ last_import or 'unknown' }}</span>
+      <span>{{ sources_total }} source{{ '' if sources_total == 1 else 's' }}</span>
+      <span class="badge-ro">READ-ONLY &middot; LOCALHOST</span>
+    </div>
+  </div>
+
+  <div class="content">
+    {% block content %}{% endblock %}
+  </div>
+</div>
+
+</body>
+</html>

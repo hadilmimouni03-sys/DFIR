@@ -1,0 +1,188 @@
+{% extends "base.html" %}
+{% block heading %}Overview{% endblock %}
+
+{% block content %}
+
+{# ------------------------------------------------------------- stat cards #}
+<div class="stats">
+  <div class="card">
+    <div class="k">Artifacts</div>
+    <div class="v">{{ "{:,}".format(artifacts) }}</div>
+    <div class="s">across {{ sources_total }} source{{ '' if sources_total == 1 else 's' }}{% if noise %},
+      {{ "{:,}".format(noise) }} hidden as noise{% endif %}</div>
+  </div>
+
+  <div class="card">
+    <div class="k">Timeline events</div>
+    <div class="v">{{ "{:,}".format(events) }}</div>
+    <div class="s">normalised to UTC</div>
+  </div>
+
+  <div class="card">
+    <div class="k">Detections</div>
+    <div class="v">{{ "{:,}".format(detections) }}</div>
+    <div class="s">{{ alerts | length }} rule{{ '' if alerts | length == 1 else 's' }} at critical or high</div>
+  </div>
+
+  {# NOT a coverage percentage. A rule that ran and found nothing is a RESULT,
+     not a gap -- calling it "14.7% coverage" would tell a reader we only
+     examined 14.7% of the evidence, which is the opposite of what happened.
+     The word "coverage" is reserved for the ATT&CK screen, where it means it. #}
+  <div class="card">
+    <div class="k">Rules fired</div>
+    <div class="v">{{ rules_fired }} <span class="of">of {{ rules_loaded }}</span></div>
+    <div class="s">{{ "{:,}".format(rules_silent) }} ran and found nothing</div>
+  </div>
+
+  <div class="card">
+    <div class="k">Evidence sources</div>
+    <div class="v">{{ sources_total }}{% if sources_failed %} <span class="of" style="color:var(--high)">&minus;{{ sources_failed }}</span>{% endif %}</div>
+    <div class="s">{% if sources_failed %}{{ sources_failed }} acquisition failed{% else %}all acquired successfully{% endif %}</div>
+  </div>
+</div>
+
+{# ------------------------------------------------- acquisition failures #}
+{# On the landing screen deliberately. A dashboard that reports 553,043
+   artifacts while quietly omitting that memory was never captured is
+   misleading in exactly the way the report format works to avoid. #}
+{% if failures %}
+<div class="panel">
+  <h3>Acquisition failures
+    <span class="note">recorded, not omitted &mdash; a stage that failed is a gap in coverage</span></h3>
+  <table>
+    <thead><tr><th>Host</th><th>Tool</th><th>Status</th><th>Reason</th></tr></thead>
+    <tbody>
+      {% for f in failures %}
+      <tr>
+        <td class="mono">{{ f.host }}</td>
+        <td class="mono">{{ f.tool }}</td>
+        <td><span class="pill high">{{ f.status }}</span></td>
+        <td>{{ f.error }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+
+{# ------------------------------------------------------- charts row #}
+<div class="two-col" style="margin-top:18px">
+
+  <div class="panel" style="margin-top:0">
+    <h3>Detections by severity</h3>
+    <div class="body">
+      {% set peak = severity.values() | max %}
+      <div class="sevbars">
+        {% for name, count in severity.items() %}
+          <div class="name">{{ name | capitalize }}</div>
+          <div class="track">
+            <div class="fill" style="width: {{ (100.0 * count / peak) if peak else 0 }}%;
+                 background: var(--{{ name }});"></div>
+          </div>
+          <div class="n">{{ "{:,}".format(count) }}</div>
+        {% endfor %}
+      </div>
+      <div class="notice info" style="margin-top:16px">
+        Only <b>critical</b> and <b>high</b> raise alerts. Medium and low rules
+        still run and still contribute to the triage ranking &mdash; they are
+        context, not alerts.
+      </div>
+    </div>
+  </div>
+
+  <div class="panel" style="margin-top:0">
+    <h3>Artifacts by type
+      <span class="note">{{ artifact_types | length }} distinct types collected</span></h3>
+    <div class="body">
+      <div class="donut-wrap">
+        {# Inline SVG, geometry computed server side: no charting library and
+           no CDN, so the page works on an isolated analysis VM. #}
+        <svg class="donut" width="140" height="140" viewBox="0 0 140 140">
+          <circle cx="70" cy="70" r="54" fill="none"
+                  stroke="var(--panel-2)" stroke-width="18"/>
+          <g transform="rotate(-90 70 70)">
+            {% for s in donut_slices %}
+              <circle cx="70" cy="70" r="54" fill="none"
+                      stroke="{{ s.colour }}" stroke-width="18"
+                      stroke-dasharray="{{ s.dash }}"
+                      stroke-dashoffset="{{ s.offset }}"/>
+            {% endfor %}
+          </g>
+        </svg>
+        <div class="legend">
+          {% for s in donut_slices %}
+          <div class="row">
+            <span class="swatch" style="background: {{ s.colour }}"></span>
+            <span class="nm" title="{{ s.type }}">{{ s.type }}</span>
+            <span class="ct">{{ "{:,}".format(s.count) }}</span>
+          </div>
+          {% endfor %}
+        </div>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+{# ------------------------------------------------------------- alerts #}
+<div class="panel">
+  <h3>Alerts
+    <span class="note">critical and high severity, grouped by rule</span></h3>
+
+  {% if not alerts %}
+    <div class="notice good" style="margin:16px">
+      <b>No critical or high severity findings.</b>
+      All {{ "{:,}".format(detections) }} detections were medium or low severity
+      observations, retained and searchable. This is a <b>result</b>, not a gap
+      in coverage.
+    </div>
+  {% else %}
+    <table>
+      <thead>
+        <tr>
+          <th class="mono">Rule ID</th>
+          <th>Finding</th>
+          <th>Severity</th>
+          <th style="text-align:right">Hits</th>
+          <th>ATT&amp;CK</th>
+          <th>First seen (UTC)</th>
+          <th>Last seen (UTC)</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for a in alerts[:12] %}
+        <tr>
+          <td class="mono" style="color:var(--accent)">{{ a.rule_id }}</td>
+          <td>{{ a.title }}</td>
+          <td><span class="pill {{ a.severity }}">{{ a.severity }}</span></td>
+          <td class="num">{{ "{:,}".format(a.hits) }}</td>
+          <td>{% for t in a.attack[:3] %}<span class="tag">{{ t }}</span>{% endfor %}</td>
+          <td class="ts">{{ a.first }}</td>
+          <td class="ts">{{ a.last }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+
+    <div style="padding:12px 16px; border-top:1px solid var(--line);
+                color:var(--muted); font-size:12px">
+      {% if alerts | length > 12 %}
+        Showing the 12 highest-volume of {{ alerts | length }} alerting rules.
+      {% endif %}
+      A rule firing {{ alerts[0].hits }} times is <b>one observation repeated</b>,
+      not {{ alerts[0].hits }} findings &mdash; which is why this table groups by
+      rule rather than listing every hit.
+    </div>
+  {% endif %}
+</div>
+
+{% if other_engine_rules %}
+<div class="notice info" style="margin-top:18px">
+  {{ other_engine_rules | length }} further rule(s) fired from engines outside
+  the YAML ruleset and are excluded from the &ldquo;{{ rules_fired }} of
+  {{ rules_loaded }}&rdquo; count above, so the arithmetic stays honest:
+  <span class="mono">{{ other_engine_rules | join(', ') }}</span>
+</div>
+{% endif %}
+
+{% endblock %}

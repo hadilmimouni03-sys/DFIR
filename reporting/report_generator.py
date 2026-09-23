@@ -1,52 +1,193 @@
 import html
 import logging
+import os
+import shutil
+import subprocess
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
-
+import tempfile
 from database.database import connection
 
 log = logging.getLogger(__name__)
+
 
 SEV_ORDER = ["critical", "high", "medium", "low", "info"]
 SEV_COLOUR = {"critical": "#a32020", "high": "#c05621", "medium": "#b7791f",
               "low": "#4a7c59", "info": "#4a5568"}
 
 CSS = """
-:root { --fg:#1a202c; --muted:#4a5568; --line:#cbd5e0; --bg:#fff;
-        --panel:#f7fafc; --warn:#fffaf0; --warnline:#dd9b3c; }
+/* ====================================================================== *
+ * MiniDFIR report stylesheet
+ *
+ * DESIGNED PRINT-FIRST. The PDF is the deliverable; the HTML is the same
+ * document on screen. Two rules govern everything below:
+ *
+ *   1. COLOUR MEANS SEVERITY, AND NOTHING ELSE. A reader scanning a 20-page
+ *      printout must be able to trust that anything coloured is a finding.
+ *      Structure is carried by rules, weight and space instead.
+ *   2. NOTHING IS ADDED OR REWORDED FOR PRINT. The print block changes
+ *      layout only, so the PDF cannot say something the HTML does not.
+ * ====================================================================== */
+:root {
+  --ink:#12161c;          /* headings, table data                     */
+  --body:#2b3440;         /* running text                             */
+  --muted:#69737f;        /* labels, captions, section numbers        */
+  --rule:#dde2e8;         /* hairline separators                      */
+  --rule-strong:#98a3b0;  /* table head and foot                      */
+  --bg:#fff;
+  --panel:#f5f7f9;
+  --zebra:#fafbfc;
+  --warn-bg:#fdf8ef;
+  --warn-rule:#c98a2e;
+  --accent:#1f3350;       /* one structural accent, used sparingly    */
+}
 * { box-sizing: border-box; }
-body { font: 15px/1.6 -apple-system, "Segoe UI", Roboto, sans-serif;
-       color: var(--fg); background: var(--bg); margin: 0;
-       padding: 2rem 3rem; max-width: 1400px; }
-h1 { font-size: 1.8rem; margin: 0 0 .3rem; }
-h2 { font-size: 1.25rem; margin: 2.5rem 0 .8rem; padding-bottom: .4rem;
-     border-bottom: 2px solid var(--line); }
-h3 { font-size: 1.05rem; margin: 1.6rem 0 .5rem; }
-table { border-collapse: collapse; width: 100%; margin: .6rem 0 1.2rem;
-        font-size: 13px; }
-th { text-align: left; background: var(--panel); padding: .5rem .6rem;
-     border-bottom: 2px solid var(--line); font-weight: 600;
-     white-space: nowrap; }
-td { padding: .4rem .6rem; border-bottom: 1px solid #edf2f7;
-     vertical-align: top; word-break: break-word; }
-tr:hover td { background: #fafcff; }
-code, .mono { font-family: "Cascadia Mono", Consolas, monospace; font-size: 12px; }
-.sev { font-weight: 600; text-transform: uppercase; font-size: 11px;
-       letter-spacing: .04em; }
-.note { background: var(--panel); border-left: 4px solid var(--line);
-        padding: .8rem 1rem; margin: 1rem 0; font-size: 14px; }
-.warn { background: var(--warn); border-left: 4px solid var(--warnline);
-        padding: .8rem 1rem; margin: 1rem 0; font-size: 14px; }
-.meta { color: var(--muted); font-size: 13px; }
-.cluster { border: 1px solid var(--line); border-radius: 4px;
-           padding: 1rem 1.2rem; margin: 1rem 0; background: var(--panel); }
+
+/* backgrounds and rules must survive the print pipeline, or every table
+   loses its header underline and the severity badges lose their borders */
+html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+
+body {
+  font: 14px/1.55 "Segoe UI", -apple-system, Roboto, "Helvetica Neue", sans-serif;
+  /* columns of counts are unreadable in proportional figures */
+  font-variant-numeric: tabular-nums;
+  color: var(--body); background: var(--bg);
+  margin: 0 auto; padding: 2.5rem 3rem; max-width: 1180px;
+  counter-reset: section;
+}
+
+/* ---------------------------------------------------------------- type -- */
+h1 { font-size: 26px; line-height: 1.2; font-weight: 600;
+     color: var(--ink); margin: 0 0 .35rem; letter-spacing: -.01em; }
+
+/* Sections are numbered BY A COUNTER, not by hand. The report grew from 9
+   sections to 12 and the hand-written numbers had already drifted to
+   "1b", "1c", "5b" -- which reads as an unfinished document. */
+h2 {
+  counter-increment: section;
+  font-size: 17px; font-weight: 600; color: var(--ink);
+  margin: 2.6rem 0 .9rem; padding-bottom: .35rem;
+  border-bottom: 1.5px solid var(--rule-strong);
+  letter-spacing: -.005em;
+}
+h2::before {
+  content: counter(section) ".";
+  color: var(--muted); font-weight: 600; margin-right: .55em;
+}
+h3 { font-size: 14px; font-weight: 600; color: var(--ink);
+     margin: 1.5rem 0 .45rem; }
+p  { margin: .55rem 0; max-width: 78ch; orphans: 3; widows: 3; }
+
+code, .mono, pre {
+  font-family: "Cascadia Mono", Consolas, "SF Mono", monospace;
+  font-size: 12px;
+}
+pre { background: var(--panel); border: 1px solid var(--rule);
+      padding: .8rem 1rem; overflow-x: auto; line-height: 1.45; }
+
+/* -------------------------------------------------------------- tables -- */
+table { border-collapse: collapse; width: 100%;
+        margin: .8rem 0 1.5rem; font-size: 12.5px; }
+thead th {
+  text-align: left; font-weight: 600; color: var(--ink);
+  padding: .45rem .6rem; white-space: nowrap;
+  border-bottom: 1.5px solid var(--rule-strong);
+}
+tbody td { padding: .38rem .6rem; border-bottom: 1px solid var(--rule);
+           vertical-align: top; color: var(--ink); word-break: break-word; }
+/* a 250-row table is materially easier to track across with banding */
+tbody tr:nth-child(even) td { background: var(--zebra); }
+tbody tr:last-child td { border-bottom: 1.5px solid var(--rule-strong); }
+tbody tr:hover td { background: #eef3f8; }
+
+/* ------------------------------------------------------------ severity -- */
+/* The inline colour comes from SEV_COLOUR; border and text both read it
+   through currentColor, so the palette lives in ONE place, in Python. */
+.sev {
+  display: inline-block; min-width: 5.4em; text-align: center;
+  font-size: 10px; font-weight: 700; letter-spacing: .06em;
+  text-transform: uppercase;
+  padding: .1em .45em; border-radius: 2px;
+  border: 1px solid currentColor;
+}
+
+/* --------------------------------------------------------- components -- */
+.note, .warn { padding: .75rem 1rem; margin: 1rem 0; font-size: 13px;
+               border-left: 3px solid; }
+.note { background: var(--panel); border-left-color: var(--rule-strong); }
+.warn { background: var(--warn-bg); border-left-color: var(--warn-rule); }
+.note p:first-child, .warn p:first-child { margin-top: 0; }
+.note p:last-child,  .warn p:last-child  { margin-bottom: 0; }
+
+.cluster { border: 1px solid var(--rule); border-left: 3px solid var(--accent);
+           padding: .9rem 1.1rem; margin: 1.1rem 0; background: var(--panel); }
 .cluster h3 { margin-top: 0; }
-.kv { display: grid; grid-template-columns: 200px 1fr; gap: .3rem 1rem;
-      font-size: 14px; margin: 1rem 0; }
-.kv div:nth-child(odd) { color: var(--muted); }
-footer { margin-top: 3rem; padding-top: 1rem; border-top: 1px solid var(--line);
-         color: var(--muted); font-size: 12px; }
+.cluster table { margin-bottom: .2rem; }
+
+.kv { display: grid; grid-template-columns: 190px 1fr;
+      gap: .35rem 1.2rem; font-size: 13.5px; margin: 1rem 0 1.4rem; }
+.kv div:nth-child(odd)  { color: var(--muted); }
+.kv div:nth-child(even) { color: var(--ink); font-weight: 500; }
+
+.meta { color: var(--muted); font-size: 12.5px; }
+footer { margin-top: 3rem; padding-top: .9rem;
+         border-top: 1px solid var(--rule);
+         color: var(--muted); font-size: 11.5px; max-width: 78ch; }
+
+/* ---------------------------------------------------------- cover page -- */
+/* Hidden on screen: on a monitor the reader already has the document title
+   in front of them. On paper a report with no title page reads as a
+   fragment, so print gets one and screen does not. */
+.cover { display: none; }
+
+/* ====================================================================== *
+ * PRINT / PDF -- layout only
+ * ====================================================================== */
+@page { size: A4; margin: 18mm 15mm; }
+
+@media print {
+  body { padding: 0; max-width: none; font-size: 10pt; line-height: 1.45; }
+
+  .cover {
+    display: flex; flex-direction: column; justify-content: center;
+    min-height: 250mm; break-after: page;
+    border-top: 5px solid var(--accent);
+    padding-top: 2rem;
+  }
+  .cover .cover-kicker { font-size: 10pt; letter-spacing: .16em;
+                         text-transform: uppercase; color: var(--muted);
+                         margin-bottom: 1.2rem; }
+  .cover h1 { font-size: 30pt; line-height: 1.12; margin: 0 0 .5rem;
+              max-width: 20ch; }
+  .cover .cover-case { font-size: 15pt; color: var(--accent);
+                       font-weight: 600; margin: 0 0 3rem; }
+  .cover .kv { grid-template-columns: 150px 1fr; font-size: 10.5pt;
+               max-width: 130mm; }
+  .cover .cover-foot { margin-top: auto; padding-top: 2rem;
+                       border-top: 1px solid var(--rule);
+                       font-size: 9pt; color: var(--muted); }
+  /* the on-screen title block is redundant once the cover page exists */
+  .dochead { display: none; }
+
+  h1 { font-size: 17pt; }
+  /* a heading stranded at the foot of a page reads as an empty section,
+     which in a findings report is actively misleading */
+  h2 { font-size: 12.5pt; margin: 16pt 0 7pt; break-after: avoid; }
+  h3 { font-size: 10.5pt; break-after: avoid; }
+  p  { max-width: none; }
+
+  table { font-size: 8.5pt; }
+  /* a findings table split across three pages is unreadable if only the
+     first page says what the columns are */
+  thead { display: table-header-group; }
+  tr { break-inside: avoid; }
+  tbody tr:hover td { background: inherit; }   /* hover is meaningless on paper */
+
+  .cluster, .note, .warn, .kv { break-inside: avoid; }
+  pre { break-inside: avoid; white-space: pre-wrap; }
+  footer { break-before: avoid; }
+}
 """
 
 
@@ -90,11 +231,30 @@ def _header(case_id, analyst, stats):
     hosts = ", ".join(stats["hosts"]) or "none"
     span = stats["range"]
     return f"""
+<div class="cover">
+  <div class="cover-kicker">Digital forensics &amp; incident response</div>
+  <h1>Endpoint forensic analysis</h1>
+  <p class="cover-case">Case {_e(case_id)}</p>
+  <div class="kv">
+    <div>Host(s)</div><div>{_e(hosts)}</div>
+    <div>Analyst</div><div>{_e(analyst)}</div>
+    <div>Evidence spans</div><div>{_e(span[0])} &ndash; {_e(span[1])}</div>
+    <div>Report generated</div><div>{now}</div>
+  </div>
+  <div class="cover-foot">
+    Produced by MiniDFIR. Every finding in this report carries the rule
+    identifier that produced it and the field value that matched, so a
+    reader can evaluate the reasoning rather than trust the tool.
+  </div>
+</div>
+
+<div class="dochead">
 <h1>Digital forensic analysis &mdash; {_e(case_id)}</h1>
 <p class="meta">Generated {now} &nbsp;|&nbsp; Analyst: {_e(analyst)}
 &nbsp;|&nbsp; MiniDFIR</p>
+</div>
 
-<h2>1. Summary</h2>
+<h2>Summary</h2>
 <div class="kv">
   <div>Case</div><div>{_e(case_id)}</div>
   <div>Hosts examined</div><div>{_e(hosts)}</div>
@@ -130,7 +290,7 @@ def _evidence(conn, case_id):
         if status and status != "ok":
             failures.append((host, tool, status, err or ""))
 
-    out = ["<h2>2. Evidence</h2>", _table(table,
+    out = ["<h2>Evidence</h2>", _table(table,
            ["Host", "Tool", "Version", "Source", "SHA-256", "Size",
             "Acquired (UTC)", "Status"])]
 
@@ -165,7 +325,7 @@ def _rulesets():
     except ImportError:
         manifest = {}
 
-    out = ["<h2>3. Detection rulesets</h2>"]
+    out = ["<h2>Detection rulesets</h2>"]
     if not manifest:
         out.append("<p class='meta'>No ruleset manifest. Only the framework's "
                    "own rules were used.</p>")
@@ -217,7 +377,7 @@ def _scope(case_id, artifact_types):
     meaningless unless the reader knows whether persistence artifacts were
     collected at all.
     """
-    out = ["<h2>4. Scope and limitations</h2>"]
+    out = ["<h2>Scope and limitations</h2>"]
     out.append("<p>The rules below could not run: the artifact types they "
                "examine are absent from this case. Each line is a capability "
                "the framework has that was <b>not exercised on this evidence</b>, "
@@ -233,9 +393,12 @@ def _scope(case_id, artifact_types):
 
     out.append(f"<p class='meta'>{len(cov['runnable'])} rules were applicable; "
                f"{len(cov['blocked'])} were not.</p>")
-
-    # _title: the tuple has three elements and only two are needed here.
-    # A leading underscore is the convention for "must unpack, do not use".
+    if cov.get("not_applicable"):                     # <-- NEW CODE GOES HERE
+        out.append(f"<p class='meta'>{len(cov['not_applicable'])} further "
+                   f"rule(s) target a different operating system than this "
+                   f"case (Linux-only rules on a Windows host, or vice versa) "
+                   f"and are excluded from the count above as not applicable, "
+                   f"rather than listed as a gap.</p>")
     grouped = defaultdict(list)
     for rid, _title, types in cov["blocked"]:
         grouped[", ".join(types)].append(rid)
@@ -262,7 +425,7 @@ def _clusters(case_id):
     result = clusters(case_id, min_rules=2)
     total = cov["total_detections"]
 
-    out = ["<h2>5. Findings by process</h2>"]
+    out = ["<h2>Findings by process</h2>"]
     if not total:
         return "\n".join(out + ["<p class='meta'>No detections.</p>"])
 
@@ -271,7 +434,7 @@ def _clusters(case_id):
         f"identity and are grouped below. The remaining {cov['unclustered']:,} "
         f"come from artifacts with no process association &mdash; registry "
         f"keys, Prefetch, Shimcache, USN records, LNK files, browser history "
-        f"&mdash; and appear only in section 6. No relationship is inferred "
+        f"&mdash; and appear only in the full telemetry table. No relationship is inferred "
         f"for those: linking them by filename or timestamp proximity would "
         f"assert a connection the evidence does not contain.</p>")
 
@@ -329,7 +492,7 @@ def _iocs(case_id):
     except ImportError:
         return ""
 
-    out = ["<h2>5b. Known indicators of compromise</h2>"]
+    out = ["<h2>Known indicators of compromise</h2>"]
 
     # WHAT WAS LOADED decides what this section may claim. Reporting "the
     # feeds were applied and nothing matched" when ZERO feeds were configured
@@ -387,9 +550,9 @@ def _findings(conn, case_id, A, limit_per_rule=25):
         FROM detections d JOIN {A} a ON a.id = d.artifact_id
         WHERE a.case_id = ? GROUP BY 1,2,3,4""", (case_id,)).fetchall()
 
-    out = ["<h2>6. Telemetry &mdash; every rule match</h2>",
+    out = ["<h2>Telemetry &mdash; every rule match</h2>",
            "<p class='meta'>Retained and searchable, not escalated. Only "
-           "section 1b was surfaced as an alert.</p>"]
+           "the Alerts section was surfaced as an alert.</p>"]
     if not rows:
         return "\n".join(out + ["<p class='meta'>No detections.</p>"])
 
@@ -439,7 +602,7 @@ def _attack(case_id):
     summary = attack_mapper.summary(case_id)
     report = attack_mapper.coverage_report(case_id)
 
-    out = ["<h2>7. MITRE ATT&amp;CK</h2>"]
+    out = ["<h2>MITRE ATT&amp;CK</h2>"]
     out.append(f"<p>{report['detected']} technique(s) detected across "
                f"{len(report['tactics'])} tactic(s). "
                f"{report['examined_clean']} further technique(s) were "
@@ -469,6 +632,65 @@ def _attack(case_id):
                "evidence of persistence, since Windows ships with hundreds.</p>")
     return "\n".join(out)
 
+def _summary(case_id, host=None):
+    """Risk band, observed sequence, and recommended actions.
+
+    This is the section a recipient acts on. It comes from reporting/summary.py,
+    which computes risk from BREADTH (distinct tactics) rather than volume, so
+    one untuned rule firing 800 times cannot declare a host critical.
+    """
+    try:
+        from reporting.summary import assess, chain_svg
+    except ImportError:
+        return ""
+
+    r = assess(case_id, host)
+    band = {"critical": "#b91c1c", "high": "#ea580c", "medium": "#ca8a04",
+            "low": "#059669", "none": "#64748b"}.get(r["level"], "#64748b")
+
+    # "Assessment", not "Summary": _header() already emits an <h2>Summary</h2>
+    # for the case statistics, and two adjacent sections with the same name
+    # read as a formatting error. This section is the VERDICT -- what a
+    # recipient acts on -- which is what the word assessment carries.
+    out = ["<h2>Assessment</h2>"]
+    out.append(
+        f"<div class='note' style='border-left:4px solid {band}'>"
+        f"<b style='color:{band};font-size:1.2em'>RISK: {_e(r['level'].upper())}"
+        f"</b><br>{_e(r['reason'])}</div>")
+    out.append(
+        f"<p class='meta'>{r['detections']:,} detections from "
+        f"{r['rules_fired']} rule(s), {len(r['techniques'])} technique(s), "
+        f"{len(r['tactics'])} tactic(s).</p>")
+
+    if r["chain"]:
+        out.append("<h3>Observed sequence</h3>")
+        out.append("<p class='meta'>Techniques placed on the ATT&amp;CK tactic "
+                   "order and sorted by time. <b>Adjacency is not causation</b>: "
+                   "this is the order things were observed, not evidence that "
+                   "one led to the next.</p>")
+        out.append(chain_svg(case_id, host))
+        out.append(_table(
+            [[s["tactic"].replace("-", " ").title(), t["id"], t["name"],
+              (t["first"] or "")[:19], t["hits"], ", ".join(t["rules"][:3])]
+             for s in r["chain"] for t in s["techniques"]],
+            ["Tactic", "Technique", "Name", "First seen (UTC)", "Hits", "Rules"]))
+
+    if r["actions"]:
+        out.append(f"<h3>Recommended actions ({len(r['actions'])})</h3>")
+        out.append("<p class='meta'>Derived only from rules that actually "
+                   "fired. No generic advice.</p>")
+        out.append(_table([[a["rule"], a["action"], a["because"]]
+                           for a in r["actions"]],
+                          ["Rule", "Action", "Why"]))
+
+    if r["gaps"]:
+        out.append(f"<h3>Collection gaps ({len(r['gaps'])})</h3>")
+        out.append("<p class='meta'>Not findings &mdash; capabilities this "
+                   "evidence could not exercise.</p>")
+        out.append(_table([[g["artifact_type"], g["rules_blocked"], g["action"]]
+                           for g in r["gaps"]],
+                          ["Artifact type", "Rules blocked", "To collect it"]))
+    return "\n".join(out)
 
 def _timeline(conn, case_id, A, T, limit=60):
     """Flagged events in order. The narrative, if there is one."""
@@ -491,7 +713,7 @@ def _timeline(conn, case_id, A, T, limit=60):
     except Exception:
         rows = []
 
-    out = ["<h2>8. Timeline of flagged events</h2>"]
+    out = ["<h2>Timeline of flagged events</h2>"]
     if not rows:
         return "\n".join(out + ["<p class='meta'>No flagged events carry a "
                                 "timestamp.</p>"])
@@ -509,7 +731,7 @@ def _timeline(conn, case_id, A, T, limit=60):
 def _methodology(case_id, host):
     h = f" --host {host}" if host else ""
     return f"""
-<h2>9. Method</h2>
+<h2>Method</h2>
 <p>Every stage below is reproducible from the preserved evidence. Detection
 runs against the stored artifacts, so the ruleset can be revised and re-applied
 without re-acquisition &mdash; the artifact table is written once and never
@@ -561,51 +783,77 @@ def _stats(conn, case_id, A):
             "detections": detections, "rules_fired": rules_fired,
             "range": (rng[0] or "n/a", rng[1] or "n/a"),
             "hosts": hosts, "types": types}
+
+def _dedupe_key(artifact_id, description, process_guid):
+  
+    if process_guid:
+        return ("guid", process_guid)
+    text = str(description or "").replace("/", "\\")
+    if "\\" in text and (text.startswith(".\\") or ":" in text[:3]):
+        return ("dir", text.rsplit("\\", 1)[0].lower())
+    return ("row", artifact_id)
+
+            
 def _alerts(case_id, top=10):
-    """Two tiers, answering two different questions.
-
-    ALERTS -- critical findings, grouped by rule. Legitimately EMPTY on a host
-    with no adversary activity, and empty is a meaningful answer.
-
-    TRIAGE QUEUE -- highest-scoring processes. ALWAYS returns N rows, so it is
-    a RANKING and not a verdict: "start here", not "these are bad". With 800+
-    rules loaded, 2,692 processes on this host carry two or more, so any
-    threshold we invented would be fitted to evidence containing no attack.
-    """
+  
     with connection() as conn:
         A, _T = _view(conn)
         crit = conn.execute(f"""
-            SELECT d.rule_id, d.rule_title, COUNT(*),
+            SELECT d.rule_id, d.rule_title, d.severity, d.engine, COUNT(*),
                    MIN(a.timestamp_utc), MAX(a.timestamp_utc)
             FROM detections d JOIN {A} a ON a.id = d.artifact_id
-            WHERE a.case_id = ? AND d.severity = 'critical'
-            GROUP BY 1, 2 ORDER BY 3 DESC""", (case_id,)).fetchall()
+            WHERE a.case_id = ?
+              AND (d.severity IN ('critical', 'high')
+                   OR d.engine = 'correlation')
+            GROUP BY 1, 2, 3, 4
+            ORDER BY CASE d.severity
+                       WHEN 'critical' THEN 0 WHEN 'high' THEN 1 ELSE 2 END,
+                     5 DESC""", (case_id,)).fetchall()
         total = conn.execute(f"""
             SELECT COUNT(*) FROM detections d JOIN {A} a ON a.id = d.artifact_id
             WHERE a.case_id = ?""", (case_id,)).fetchone()[0]
+        spread = defaultdict(set)
+        for rid, aid, desc, guid in conn.execute(f"""
+                SELECT d.rule_id, a.id, a.description,
+                       json_extract(a.raw_data, '$._enrich.payload.ProcessGuid')
+                FROM detections d JOIN {A} a ON a.id = d.artifact_id
+                WHERE a.case_id = ?
+                  AND (d.severity IN ('critical', 'high')
+                       OR d.engine = 'correlation')""", (case_id,)):
+            spread[rid].add(_dedupe_key(aid, desc, guid))
     try:
         from detection.cluster import clusters
         conv = clusters(case_id, min_rules=2)["clusters"][:top]
     except Exception:
         conv = []
 
-    out = ["<h2>1b. Alerts</h2>"]
+    out = ["<h2>Alerts</h2>"]
     if not crit:
-        out.append("<div class='note'><b>No critical findings.</b> "
-                   f"All {total:,} detections were medium or high confidence "
-                   "observations, retained and searchable below. This is a "
-                   "<b>result</b>, not a gap in coverage.</div>")
+        out.append("<div class='note'><b>No critical or high severity "
+                   f"findings, and no correlations.</b> All {total:,} "
+                   "detections were medium or low severity observations, "
+                   "retained and searchable below. This is a <b>result</b>, "
+                   "not a gap in coverage.</div>")
     else:
-        out.append(f"<p class='meta'>{sum(r[2] for r in crit):,} critical "
-                   f"detections from {len(crit)} rule(s), grouped by rule &mdash; "
-                   f"a rule firing 92 times is one observation repeated, not 92 "
-                   f"findings.</p>")
-        out.append(_table([[r[0], r[1], r[2], r[3] or "", r[4] or ""]
-                           for r in crit],
-                          ["Rule", "Finding", "Hits", "First (UTC)",
-                           "Last (UTC)"]))
+        out.append(f"<p class='meta'>{sum(r[4] for r in crit):,} detections "
+                   f"from {len(crit)} rule(s), grouped by rule. <b>Hits</b> is "
+                   f"raw matches; <b>Distinct</b> collapses repeats of the same "
+                   f"occurrence &mdash; one program launch that unpacks 150 "
+                   f"bundled files into %TEMP% is one event, not 150. Where the "
+                   f"two are equal, nothing could be collapsed and every hit is "
+                   f"separate. <b>Read this table by severity and Distinct, not "
+                   f"by Hits.</b> Alerting on <b>critical</b> and <b>high</b> "
+                   f"severity, plus every <b>correlation</b> regardless of "
+                   f"severity. Medium and low rules still run and still "
+                   f"contribute to the triage ranking below; they are context, "
+                   f"not alerts.</p>")
+        out.append(_table([[r[0], r[1], r[2], r[3], r[4],
+                            len(spread.get(r[0], ())) or r[4],
+                            r[5] or "", r[6] or ""] for r in crit],
+                          ["Rule", "Finding", "Severity", "Engine", "Hits",
+                           "Distinct", "First (UTC)", "Last (UTC)"], sev_col=2))
 
-    out.append("<h2>1c. Triage queue</h2>")
+    out.append("<h2>Triage queue</h2>")
     out.append(f"<p>The {len(conv)} highest-scoring processes, out of "
                f"{total:,} detections. Score sums across <b>distinct rules</b>: "
                f"one rule firing repeatedly is a single observation repeated, "
@@ -619,7 +867,76 @@ def _alerts(case_id, top=10):
             ["Score", "Rules", "PID", "Process", "Severity"], sev_col=4))
     return "\n".join(out)
 
-def generate(case_id, out_path, analyst="unspecified", host=None):
+def _find_browser():
+    """Locate headless Chromium (Edge or Chrome) for PDF rendering."""
+    pf = os.environ.get("PROGRAMFILES", r"C:\Program Files")
+    pf86 = os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)")
+    for c in (Path(pf86) / "Microsoft/Edge/Application/msedge.exe",
+              Path(pf) / "Microsoft/Edge/Application/msedge.exe",
+              Path(pf) / "Google/Chrome/Application/chrome.exe",
+              Path(pf86) / "Google/Chrome/Application/chrome.exe"):
+        if c.exists():
+            return c
+    for name in ("msedge", "chrome", "chromium", "chromium-browser"):
+        found = shutil.which(name)
+        if found:
+            return Path(found)
+    return None
+
+
+def to_pdf(html_path, pdf_path=None):
+    """Render an already-written HTML report to PDF. Returns the path or None.
+
+    WHY A HEADLESS BROWSER AND NOT A PDF LIBRARY
+    --------------------------------------------
+    The report is already a styled HTML document. The alternatives both cost
+    more than they are worth here:
+
+      weasyprint  needs GTK and Pango installed as native Windows libraries,
+                  which is a well-known install failure on this platform.
+      reportlab   would mean rewriting every section to draw boxes and text
+                  by hand -- a SECOND report generator to keep in sync with
+                  the first, and the two would drift.
+
+    Edge ships with Windows and renders the exact stylesheet the HTML report
+    uses, so the PDF cannot say something different from the HTML. If no
+    browser is found this returns None and the HTML report is still written:
+    losing the PDF must never lose the report.
+    """
+    html_path = Path(html_path)
+    pdf_path = Path(pdf_path or html_path.with_suffix(".pdf"))
+
+    browser = _find_browser()
+    if browser is None:
+        log.warning("no Edge/Chrome found, PDF skipped -- the HTML report at "
+                    "%s can still be printed to PDF from any browser (Ctrl+P)",
+                    html_path)
+        return None
+
+    
+    profile = tempfile.mkdtemp(prefix="minidfir-pdf-")
+    cmd = [str(browser), "--headless=new", "--disable-gpu", "--no-sandbox",
+           "--print-to-pdf-no-header", f"--user-data-dir={profile}",
+           f"--print-to-pdf={pdf_path}", html_path.resolve().as_uri()]
+    try:
+        r = subprocess.run(cmd, capture_output=True, timeout=300)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        log.warning("PDF render failed (%s); the HTML report is unaffected", e)
+        return None
+    finally:
+        shutil.rmtree(profile, ignore_errors=True)
+
+    if r.returncode != 0 or not pdf_path.exists():
+        log.warning("PDF render failed (exit %s): %s", r.returncode,
+                    r.stderr.decode(errors="replace")[:300])
+        return None
+
+    log.info("PDF written: %s (%.0f KB)", pdf_path,
+             pdf_path.stat().st_size / 1024)
+    return pdf_path
+
+
+def generate(case_id, out_path, analyst="unspecified", host=None, pdf=False):
     """Write the report. Returns the path."""
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -633,10 +950,11 @@ def generate(case_id, out_path, analyst="unspecified", host=None):
 
         body = "\n".join([
             _header(case_id, analyst, stats),
+            _summary(case_id, host),
+            _scope(case_id, stats["types"]),
             _alerts(case_id),
             _evidence(conn, case_id),
             _rulesets(),
-            _scope(case_id, stats["types"]),
             _clusters(case_id),
             _iocs(case_id),
             _findings(conn, case_id, A),
@@ -658,4 +976,11 @@ def generate(case_id, out_path, analyst="unspecified", host=None):
     log.info("report written: %s (%d artifacts, %d detections, %d hosts)",
              out_path, stats["artifacts"], stats["detections"],
              len(stats["hosts"]))
+
+    # The HTML is written FIRST and unconditionally. The PDF is a rendering of
+    # it, so a browser that is missing or fails costs you the PDF, never the
+    # report itself.
+    if pdf:
+        to_pdf(out_path)
+
     return out_path

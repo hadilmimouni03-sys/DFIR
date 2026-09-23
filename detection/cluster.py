@@ -103,10 +103,11 @@ def clusters(case_id, host=None, min_rules=1):
         worst = max(hits, key=lambda h: SEV_ORDER.index(h["severity"])
                     if h["severity"] in SEV_ORDER else 0)["severity"]
 
-        by_rule = {}
+        by_signal = {}
         for h in hits:
-            by_rule[h["rule_id"]] = max(by_rule.get(h["rule_id"], 0), h["score"])
-        score = sum(by_rule.values())
+            key_sig = ",".join(h["attack"]) or f"rule:{h['rule_id']}"
+            by_signal[key_sig] = max(by_signal.get(key_sig, 0), h["score"])
+        score = sum(by_signal.values())
 
         stamps = sorted(h["timestamp"] for h in hits if h["timestamp"])
 
@@ -180,9 +181,9 @@ def show(case_id, host=None, top=15, min_rules=2, verbose=False):
         print(f"  ... {len(cl)-top} more clusters")
 
     print(f"  {'-'*72}")
-    print("  A process flagged by SEVERAL DIFFERENT rules is worth more than")
-    print("  one flagged many times by a single rule -- which is why the score")
-    print("  sums across distinct rules, not across hits.")
+    print("  A process flagged by SEVERAL DIFFERENT TECHNIQUES is worth more")
+    print("  than one flagged many times by near-duplicate rules -- the score")
+    print("  sums once per ATT&CK technique, not once per rule or per hit.")
     return result
 
 

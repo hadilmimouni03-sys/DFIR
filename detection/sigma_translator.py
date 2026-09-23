@@ -153,6 +153,9 @@ UNSUPPORTED_MODIFIERS = {
     "cased": "case-sensitive match; all comparisons here are case-insensitive",
     "expand": "placeholder expansion requires a Sigma pipeline",
     "fieldref": "field-to-field comparison; belongs in correlate.py",
+    "windash": "Windows dash variants (-x / /x / en-dash / em-dash). Matching "
+               "only the literal '-x' would silently NARROW the rule, which is "
+               "the one thing this translator promises not to do",
 }
  
  
@@ -282,8 +285,15 @@ def convert_selection(block, prefix):
                 raise Refused(f"field `{key}` uses the {mod!r} modifier: "
                               f"{UNSUPPORTED_MODIFIERS[mod]}")
  
-        mod = next((m for m in mods if m in MODIFIERS), "")
-        op = MODIFIERS[mod]
+        base = next((m for m in mods
+                     if m in ("contains", "startswith", "endswith", "re")), "")
+        if "all" in mods:
+            if base not in ("", "contains"):
+                raise Refused(f"field `{key}` uses `{base}|all`; the engine "
+                              f"has no {base}_all operator")
+            op = "contains_all"
+        else:
+            op = MODIFIERS[base]
  
         if value is None:
             out.append({"field": prefix + field, "exists": False})

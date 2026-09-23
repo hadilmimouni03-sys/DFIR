@@ -288,18 +288,8 @@ for pid, name in hidden[:15]:
 print("\n  Not all are malicious: a process that exited between the two plugin")
 print("  runs appears here too. It is a lead, not a verdict.")
 
-
-section(13, "YARA TARGETING")
-from acquisition.windows.volatility_runner import scan_memory, select_targets  # noqa: E402
-from config import YARA_RULES_DIR  # noqa: E402
-
-pids = select_targets(CASE, HOST)
-print(f"  {len(pids)} target PIDs: {pids[:20]}")
-print("  (malfind hits + commonly abused images. Scanning ALL processes on a")
-print("   large dump exhausts memory, which is why this is scoped.)")
-
-rules = Path(YARA_RULES_DIR) / "memory.yar"
-if dump:
-    r = scan_memory(CASE, HOST, dump, VOL_OUT, rules, dry_run=True)
-    print(f"\n  {r.get('cmdline', r.get('skipped'))}")
+# NOTE: the former section 13 ("YARA TARGETING") exercised in-memory YARA via
+# Volatility's vadyarascan. That path was never wired into the acquire flow and
+# has been removed. Memory detection now runs entirely through the normal engine
+# over ingested memory artifacts (the MDM-* rules in rules/YAML/memory.yaml).
 

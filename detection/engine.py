@@ -1,68 +1,25 @@
-"""YAML rule engine over normalized artifacts.
 
-WHY A RULE ENGINE AND NOT PYTHON FUNCTIONS
-------------------------------------------
-You could write each detection as a function. That works for five rules and
-stops working because:
-
-  * Rules become CODE, so every tweak is a code change and a code review.
-    Rules should be CONTENT -- diffable in git, readable by someone who does
-    not write Python, sharable between cases.
-  * A typo in a function silently never matches. A typo in a YAML operator
-    raises at load time -- see validate_rules().
-  * Someone writing a rule can break your ingest pipeline. YAML cannot.
-
-WHY DETECTION IS A SEPARATE PASS FROM INGEST
---------------------------------------------
-Rules improve; evidence does not. You will write a rule on Tuesday that should
-have fired on Monday's evidence, and re-running must not mean re-ingesting
-half a million rows. Results land in `detections`, so `artifacts` is never
-UPDATEd and evidence stays write-once.
-
-WHAT THIS ENGINE DELIBERATELY CANNOT DO
-----------------------------------------
-Every condition compares a FIELD to a LITERAL. It cannot compare a field to
-another field, join two rows, or count. Those live in detection/correlate.py:
-download-then-execute, psscan vs pslist, duplicate singleton processes,
-service binary vs registry. Adding joins here would mean inventing a query
-language, which is more code than the eight correlations it would replace.
-
-RULE FORMAT (rules/detection/*.yaml, one document per rule)
-
-    id: MDF-0001
-    title: Executable launched from a user-writable temp directory
-    severity: high          # info | low | medium | high | critical
-    score: 40
-    attack: [T1204.002]     # SINGLE SOURCE OF TRUTH for the ATT&CK mapper
-    scope:
-      artifact_type: [prefetch_execution, shimcache]   # prefix match
-      exact: false          # set true to disable prefix matching
-    match:
-      any:
-        - {field: raw_data.FullPath, contains_any: ["\\\\temp\\\\"]}
-    exclude:
-      - {field: description, contains_any: ["\\\\temp\\\\chocolatey\\\\"]}
-
-FIELD PATHS
-    description, artifact_type, host, timestamp_utc, source
-    raw_data.<Column>                      any column from the original row
-    raw_data._enrich.<key>                 values computed by a spec
-    raw_data._enrich.payload.CommandLine   flattened Sysmon EventData
-"""
 import json
 import logging
 import re
 from pathlib import Path
-from click import group
 import yaml
 
 from config import DETECTION_RULES_DIR
 from database.database import clear_detections, connection, insert_detections
+from config import is_own_ruleset
+
+
+def _self_referential(raw):
+    """A row that only enumerates our own rule files is not evidence."""
+    p = (raw.get("_enrich") or {}).get("payload") or {}
+    return (is_own_ruleset(p.get("CommandLine"))
+            or is_own_ruleset(p.get("Image")))
 
 log = logging.getLogger(__name__)
 
 SEVERITIES = ("info", "low", "medium", "high", "critical")
-DEFAULT_SCORE = {"info": 5, "low": 10, "medium": 25, "high": 40, "critical": 70}
+DEFAULT_SCORE = {"info": 5, "low": 10, "medium": 30, "high": 60, "critical": 75}
 CHUNK = 5000
 
 
@@ -450,7 +407,7 @@ def _dispatch_index(rules):
                 by_chan[c].append(r)
         else:
             always.append(r)
-    if len(group) > 1:
+    if len(rules) > 1:
         log.info("dispatch: %d rules on EventId, %d on Channel, %d unguarded",
              sum(len(v) for v in by_eid.values()),
              sum(len(v) for v in by_chan.values()), len(always))
@@ -483,6 +440,9 @@ def run(case_id, rules=None, rules_dir=None, reset=True, host=None,
     with connection() as conn:
         objs = {r[0] for r in conn.execute("SELECT name FROM sqlite_master")}
         A = "v_artifacts" if "v_artifacts" in objs else "artifacts"
+        case_os = {o for (o,) in conn.execute(
+            f"SELECT DISTINCT os FROM {A} WHERE case_id=? AND os IS NOT NULL",
+            (case_id,))}
         if reset:
             removed = clear_detections(case_id, engine="internal", conn=conn)
             if removed:
@@ -519,7 +479,9 @@ def run(case_id, rules=None, rules_dir=None, reset=True, host=None,
                         raw = json.loads(row["raw_data"]) if row["raw_data"] else {}
                     except (json.JSONDecodeError, TypeError):
                         raw = {}
- 
+                    if _self_referential(raw):
+                        continue
+                    
                     eid = str(raw.get("EventId", ""))
                     chan = str(raw.get("Channel", ""))
                     for rule in (by_eid.get(eid, []) + by_chan.get(chan, [])
@@ -572,6 +534,19 @@ def run(case_id, rules=None, rules_dir=None, reset=True, host=None,
                  len(unfired), ", ".join(r for r, _n in unfired[:12])
                  + (" ..." if len(unfired) > 12 else ""))
  
+    not_applicable = []
+    if case_os:
+        real_gap, no_scope = no_scope, []
+        for rid, types in real_gap:
+            rule_os = _rule_os(rid)
+            (not_applicable if rule_os and rule_os not in case_os
+             else no_scope).append((rid, types))
+
+    if not_applicable:
+        log.info("%d rule(s) target a different operating system than this "
+                  "case and are not applicable (not counted as a gap)",
+                  len(not_applicable))
+
     if no_scope:
         log.warning("%d rule(s) had NOTHING TO SCAN -- their artifact types "
                     "are absent from this case, so they could not fire "
@@ -586,21 +561,35 @@ def run(case_id, rules=None, rules_dir=None, reset=True, host=None,
  
     return summary
 
-def coverage(case_id, rules=None, rules_dir=None):
-    """Which rules COULD fire against this case, without running them.
+def _rule_os(rule_id):
+    """Infer OS from the id -- MDF-/MDM-W/SIG-WIN* are Windows, MDL-/MDM-L/
+    SIG-LNX* are Linux. Every rule in this project follows it (checked: zero
+    exceptions across 824 rules), so no YAML field or edits are needed."""
+    rid = rule_id.upper()
+    if rid.startswith(("MDL-", "MDM-L", "SIG-LNX")):
+        return "linux"
+    if rid.startswith(("MDF-", "MDM-W", "SIG-WIN")):
+        return "windows"
+    return None
 
-    Answers "is my ruleset applicable to this evidence" before you spend the
-    time, and produces the limitations table for the report.
-    """
+def coverage(case_id, rules=None, rules_dir=None):
     rules = rules if rules is not None else load_rules(rules_dir)
     with connection() as conn:
         objs = {r[0] for r in conn.execute("SELECT name FROM sqlite_master")}
         A = "v_artifacts" if "v_artifacts" in objs else "artifacts"
         present = {t for (t,) in conn.execute(
             f"SELECT DISTINCT artifact_type FROM {A} WHERE case_id=?", (case_id,))}
+        case_os = {o for (o,) in conn.execute(
+            f"SELECT DISTINCT os FROM {A} WHERE case_id=? AND os IS NOT NULL",
+            (case_id,))}
 
-    runnable, blocked = [], []
+    runnable, blocked, not_applicable = [], [], []
     for r in rules:
+        rule_os = _rule_os(r["id"])
+  
+        if rule_os and case_os and rule_os not in case_os:
+            not_applicable.append(r["id"])
+            continue
         types = (r.get("scope") or {}).get("artifact_type") or []
         if not types:
             runnable.append(r["id"])
@@ -610,4 +599,5 @@ def coverage(case_id, rules=None, rules_dir=None):
         else:
             blocked.append((r["id"], r["title"], types))
     return {"runnable": runnable, "blocked": blocked,
+            "not_applicable": not_applicable,
             "artifact_types_present": sorted(present)}

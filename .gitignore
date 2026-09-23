@@ -245,3 +245,9 @@ __marimo__/
 
 # fetched third-party rule sources
 rules/_sources/
+<<<<<<< HEAD
+=======
+
+# stray dev artifact: a copy of VM browser history (SQLite, no extension)
+timeline/hist_copy
+>>>>>>> 184b655f910500339f242fd1a749c8b15a71ed09
