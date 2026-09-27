@@ -3,26 +3,27 @@
 
 {% block content %}
 
-<form class="filters" method="get">
+<form class="filters" method="get" id="filters">
   <span class="lbl">Severity</span>
   {% for s in ['critical', 'high', 'medium', 'low', 'info'] %}
     <label class="chip {{ s }} {{ 'on' if s in selected_severities }}">
       <input type="checkbox" name="sev" value="{{ s }}"
-             {{ 'checked' if s in selected_severities }}> {{ s }}
+             {{ 'checked' if s in selected_severities }}
+             onchange="this.form.submit()"> {{ s }}
     </label>
   {% endfor %}
 
-  <input class="inp" type="text" name="q" value="{{ search }}"
-         placeholder="Rule ID or title...">
+  <input class="inp" type="search" name="q" value="{{ search }}"
+         placeholder="Rule ID or title..."
+         oninput="clearTimeout(window._ft);window._ft=setTimeout(()=>this.form.submit(),450)">
 
-  <select class="inp" name="type">
+  <select class="inp" name="type" onchange="this.form.submit()">
     <option value="">All artifact types</option>
     {% for t in artifact_types %}
       <option value="{{ t }}" {{ 'selected' if t == artifact_type }}>{{ t }}</option>
     {% endfor %}
   </select>
 
-  <button class="btn" type="submit">Apply</button>
   <a class="btn ghost" href="/case/{{ case_id }}/detections">Reset</a>
 </form>
 
@@ -130,4 +131,13 @@
   </div>
 
 </div>
+
+<script>
+  // After a search auto-submit reloads the page, put the cursor back so typing
+  // is continuous. Runs only when there is a query in the box.
+  (function () {
+    const q = document.querySelector('#filters input[name="q"]');
+    if (q && q.value) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
+  })();
+</script>
 {% endblock %}

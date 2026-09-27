@@ -25,6 +25,7 @@ The only endpoints that change anything are the three under /api/runs, and
 they run the same CLI subcommands an analyst would type. Nothing here writes
 to the evidence database directly.
 """
+import json
 import logging
 import sys
 from pathlib import Path
@@ -35,7 +36,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from config import output_dir
-from dashboard import queries, runner
+from dashboard import agent_jobs, queries, runner
 
 HERE = Path(__file__).resolve().parent
 log = logging.getLogger("dashboard")
@@ -57,6 +58,7 @@ def _shell(case_id, page):
         "case_id": case_id,
         "page": page,
         "analyst": "analyst",
+        "ai_enabled": agent_jobs.available(),
         **queries.case_header(case_id),
     }
 
@@ -159,7 +161,8 @@ def run_page(request: Request, case: str = "", id: str = ""):
 
     shell = {"all_cases": available, "case_id": case_id, "page": "run",
              "analyst": "analyst", "hosts": [], "os": "", "span_start": "",
-             "span_end": "", "last_import": "", "sources_total": 0}
+             "span_end": "", "last_import": "", "sources_total": 0,
+             "ai_enabled": agent_jobs.available()}
     if available and case_id in {c["case_id"] for c in available}:
         _, shell = _shell(case_id, "run")
 
@@ -203,6 +206,40 @@ def api_stop(run_id: str):
     return {"stopped": runner.stop(run_id)}
 
 
+# --------------------------------------------------------------- AI chat
+# A question runs as a background job (see agent_jobs): the tool loop takes
+# 10-60s, too long for a request, so the browser starts it here and polls.
+@app.post("/api/ask")
+async def api_ask(request: Request):
+    if not agent_jobs.available():
+        return JSONResponse(
+            {"error": "No AI backend configured. Set DFIR_LLM_BACKEND in .env."},
+            status_code=400)
+    form = await request.form()
+    text = (form.get("text") or "").strip()
+    if not text:
+        return JSONResponse({"error": "empty question"}, status_code=400)
+    case = (form.get("case") or "").strip() or None
+    # The browser sends the last few turns so follow-ups have context. Bad JSON
+    # is not worth failing a question over -- drop it and answer without it.
+    try:
+        history = json.loads(form.get("history") or "[]")
+        history = [(str(q)[:600], str(a)[:1500]) for q, a in history][-3:]
+    except Exception:
+        history = []
+    job_id = agent_jobs.start(case, text, history)
+    log.info("agent question on %s: %.60s", case, text)
+    return {"id": job_id}
+
+
+@app.get("/api/ask/{job_id}")
+def api_ask_status(job_id: str):
+    job = agent_jobs.status(job_id)
+    if not job:
+        raise HTTPException(404, "no such job (the server may have restarted)")
+    return {"status": job["status"], "answer": job["answer"]}
+
+
 def _warm():
     """Build the expensive caches before anyone clicks anything.
 
@@ -225,17 +262,38 @@ def _warm():
                     exc_info=True)
 
 
-def main():
+def serve(port=8000, open_browser=False):
+    """Run the dashboard. If open_browser, launch the browser AFTER the caches
+    are warm -- opening it before warm-up finishes lands on a page that hangs
+    for ~30s while rules and ATT&CK coverage build, which looks broken."""
     import threading
+    import webbrowser
 
     import uvicorn
+
     logging.basicConfig(level=logging.INFO,
                         format="%(levelname)-7s %(name)s  %(message)s")
-    port = int(sys.argv[1]) if len(sys.argv) > 1 else 8000
-    log.info("http://127.0.0.1:%d", port)
+    url = f"http://127.0.0.1:{port}"
+    log.info(url)
     log.info("warming caches in the background (rules + ATT&CK coverage)")
-    threading.Thread(target=_warm, daemon=True).start()
+
+    def warm_then_open():
+        _warm()
+        if open_browser:
+            log.info("ready -- opening %s", url)
+            try:
+                webbrowser.open(url)
+            except Exception:               # a headless box has no browser
+                log.info("open %s in a browser", url)
+
+    threading.Thread(target=warm_then_open, daemon=True).start()
     uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
+
+
+def main():
+    # `python -m dashboard [port]` -- raw server, no auto-open (dev path).
+    port = int(sys.argv[1]) if len(sys.argv) > 1 else 8000
+    serve(port=port, open_browser=False)
 
 
 if __name__ == "__main__":

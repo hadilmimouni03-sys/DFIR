@@ -63,5 +63,87 @@
   </div>
 </div>
 
+{% if ai_enabled %}
+<button id="chatFab" class="chat-fab" title="Ask the evidence (AI)"
+        onclick="chatToggle()"><img src="/static/chatbot.gif" alt="Ask the evidence"></button>
+<section id="chatPanel" class="chat-panel">
+  <header class="chat-head">
+    <span>Ask the evidence</span>
+    <button class="chat-x" onclick="chatToggle()" title="Close">&times;</button>
+  </header>
+  <div class="chat-note">
+    Read-only, scoped to <b>{{ case_id }}</b>. Answers come from this case's
+    database via the AI agent &mdash; verify before acting.
+  </div>
+  <div id="chatLog" class="chat-log"></div>
+  <form class="chat-input" onsubmit="return chatSend(event)">
+    <input id="chatText" autocomplete="off"
+           placeholder="Ask anything about this case&hellip;">
+    <button type="submit" id="chatSendBtn">Send</button>
+  </form>
+</section>
+<script>
+const CHAT_CASE = "{{ case_id }}";
+let chatBusy = false;
+// The last few [question, answer] pairs, sent with each turn so that a
+// follow-up ("and when did that happen?") has something to refer to.
+const chatHistory = [];
+function chatToggle(){
+  document.getElementById('chatPanel').classList.toggle('open');
+  document.getElementById('chatText').focus();
+}
+function chatAdd(who, text){
+  const log = document.getElementById('chatLog');
+  const row = document.createElement('div'); row.className = 'msg ' + who;
+  const b = document.createElement('pre'); b.className = 'bubble'; b.textContent = text;
+  row.appendChild(b); log.appendChild(row); log.scrollTop = log.scrollHeight;
+  return b;
+}
+async function chatSend(ev){
+  ev.preventDefault();
+  if (chatBusy) return false;
+  const input = document.getElementById('chatText');
+  const text = input.value.trim();
+  if (!text) return false;
+  chatAdd('user', text);
+  input.value = '';
+  chatBusy = true;
+  document.getElementById('chatSendBtn').disabled = true;
+  const pending = chatAdd('agent', 'thinking');
+  let dots = 0;
+  const tick = setInterval(() => { pending.textContent = 'thinking' + '.'.repeat(dots++ % 4); }, 500);
+  try {
+    const fd = new FormData();
+    fd.append('case', CHAT_CASE); fd.append('text', text);
+    fd.append('history', JSON.stringify(chatHistory.slice(-3)));
+    const r = await fetch('/api/ask', {method: 'POST', body: fd});
+    if (!r.ok){
+      const e = await r.json().catch(() => ({}));
+      clearInterval(tick); pending.textContent = e.error || ('error ' + r.status);
+      return false;
+    }
+    const {id} = await r.json();
+    while (true){
+      await new Promise(s => setTimeout(s, 1500));
+      const s = await (await fetch('/api/ask/' + id)).json();
+      if (s.status !== 'running'){
+        clearInterval(tick);
+        pending.textContent = s.answer || '(no answer)';
+        if (s.status === 'done' && s.answer) chatHistory.push([text, s.answer]);
+        break;
+      }
+    }
+  } catch (err){
+    clearInterval(tick); pending.textContent = 'request failed: ' + err;
+  } finally {
+    chatBusy = false;
+    document.getElementById('chatSendBtn').disabled = false;
+    document.getElementById('chatText').focus();
+  }
+  return false;
+}
+</script>
+{% endif %}
+
 </body>
 </html>

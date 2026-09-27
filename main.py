@@ -356,15 +356,19 @@ def cmd_ask(args):
               "    put GEMINI_API_KEY=... in .env\n")
         return 1
 
-    from agent.hunt import ask, explain, triage
+    from agent.hunt import ask, explain, recommend, triage
     if args.triage_rule:
         out = triage(args.triage_rule, args.case, verbose=args.verbose)
     elif args.explain:
         out = explain(args.explain, verbose=args.verbose)
+    elif args.recommend:
+        # the optional question becomes the focus: --recommend "the certutil activity"
+        out = recommend(args.case, focus=args.question, verbose=args.verbose)
     elif args.question:
         out = ask(args.question, case_id=args.case, verbose=args.verbose)
     else:
-        print("give a question in quotes, --triage RULE_ID, or --explain ID")
+        print("give a question in quotes, --recommend, --triage RULE_ID, "
+              "or --explain ID")
         return 1
     print("\n" + out + "\n")
     return 0
@@ -578,24 +582,17 @@ def cmd_doctor(args):
         line("ok", "model", config.LLM_MODEL)
         print("         note: free tier is 20 requests/day and one question "
               "costs 3-5")
-    elif backend == "ollama":
-        try:
-            import requests
-            r = requests.get(config.LLM_BASE_URL.rstrip("/") + "/api/tags",
-                             timeout=4)
-            names = [m["name"] for m in r.json().get("models", [])]
-            line("ok", "ollama", f"{config.LLM_BASE_URL} -- {len(names)} model(s)")
-            line("ok" if config.LLM_MODEL in names else "warn", "model",
-                 config.LLM_MODEL if config.LLM_MODEL in names
-                 else f"{config.LLM_MODEL} not pulled",
-                 f"ollama pull {config.LLM_MODEL}")
-        except Exception:
-            line("miss", "ollama", f"unreachable at {config.LLM_BASE_URL}",
-                 "on the host: set OLLAMA_HOST=0.0.0.0:11434, restart ollama, "
-                 "and allow inbound TCP 11434 from the VM")
+    elif backend in config.OPENAI_COMPATIBLE:
+        cfg = config.OPENAI_COMPATIBLE[backend]
+        key = os.getenv(cfg["key_env"])
+        line("ok" if key else "miss", "API key",
+             f"present ({len(key)} chars)" if key else f"{cfg['key_env']} unset",
+             f"add {cfg['key_env']}=... to .env ; never commit it")
+        line("ok", "model", config.LLM_MODEL)
+        line("ok", "endpoint", cfg["base_url"])
     else:
         line("miss", "backend", f"unknown value {backend!r}",
-             "expected: none | gemini | ollama")
+             "expected: none | gemini | " + " | ".join(config.OPENAI_COMPATIBLE))
 
     print(f"\n{'='*74}")
     if problems:
@@ -607,6 +604,23 @@ def cmd_doctor(args):
         print("  all checks passed")
     print()
     return 1 if problems else 0
+
+
+def cmd_gui(args):
+    """Launch the dashboard -- the GUI of the tool. Same data, same database
+    as the CLI; it just drives the subcommands from a browser."""
+    try:
+        from dashboard.app import serve
+    except ImportError as e:
+        print("The dashboard needs extra packages that are not installed:\n"
+              "    pip install fastapi uvicorn jinja2 python-multipart\n"
+              "  (or, if you installed the tool as a package:\n"
+              "    pip install \"minidfir[dashboard]\" )\n"
+              f"\nimport error: {e}")
+        return 1
+    serve(port=args.port, open_browser=not args.no_browser)
+    return 0
+
 
 def build_parser():
     p = argparse.ArgumentParser(
@@ -623,6 +637,12 @@ def build_parser():
         func=cmd_init, case=None)
     sub.add_parser("doctor", help="check tools, paths and AI backend before a case"
     ).set_defaults(func=cmd_doctor, case=None)
+
+    g = sub.add_parser("gui", help="launch the dashboard (the GUI of the tool)")
+    g.add_argument("--port", type=int, default=8000)
+    g.add_argument("--no-browser", action="store_true",
+                   help="start the server but do not open a browser")
+    g.set_defaults(func=cmd_gui, case=None)
 
     rl = sub.add_parser("rules", help="fetch and manage detection rulesets")
     rl.add_argument("--ruleset", nargs="*", default=None)
@@ -775,6 +795,10 @@ def build_parser():
                     help="false-positive triage for one rule, e.g. MDF-0001")
     ak.add_argument("--explain", type=int, metavar="ARTIFACT_ID",
                     help="explain one finding in plain language")
+    ak.add_argument("--recommend", action="store_true",
+                    help="prioritised, evidence-backed recommendations for the "
+                         "case (contain / investigate / collect / harden). "
+                         "Add a quoted phrase to focus it on one behaviour.")
     ak.set_defaults(func=cmd_ask)
 
     cp = sub.add_parser("compare", help="diff detections between two cases")

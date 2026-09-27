@@ -37,6 +37,8 @@ minidfir = "main:main"
 
 [tool.setuptools]
 py-modules = ["main", "config"]
+include-package-data = false
+
 
 [tool.setuptools.packages.find]
 include = ["acquisition*", "agent*", "dashboard*", "database*", "detection*",
@@ -45,4 +47,7 @@ include = ["acquisition*", "agent*", "dashboard*", "database*", "detection*",
 
 [tool.setuptools.package-data]
 dashboard = ["templates/*.html", "static/*"]
-rules = ["YAML/*.yaml", "yara/*.yar", "ioc_feeds/*.csv"]
+# rulesets.json is the ruleset provenance manifest: version, rule counts and
+# LICENCE of each imported corpus. Sigma's DRL-1.1 requires attribution, so
+# this file has to ship with the rules, not stay on the build machine.
+rules = ["YAML/*.yaml", "yara/*.yar", "ioc_feeds/*.csv", "rulesets.json"]

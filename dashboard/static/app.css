@@ -247,6 +247,14 @@ select.inp { font-family: var(--sans); }
   user-select: none;
 }
 .chip input { display: none; }
+.chip { transition: transform .1s ease, background .15s ease, border-color .15s ease; }
+.chip:hover { border-color: var(--dim); transform: translateY(-1px); }
+/* instant visual feedback the moment a chip is clicked, before the reload */
+.chip.critical:has(input:checked) { color: var(--critical); border-color: var(--critical); background: rgba(248,81,73,.14); }
+.chip.high:has(input:checked)     { color: var(--high);     border-color: var(--high);     background: rgba(255,138,80,.14); }
+.chip.medium:has(input:checked)   { color: var(--medium);   border-color: var(--medium);   background: rgba(227,179,65,.14); }
+.chip.low:has(input:checked)      { color: var(--low);      border-color: var(--low);      background: rgba(88,166,255,.14); }
+.chip.info:has(input:checked)     { color: var(--info);     border-color: var(--info);     background: rgba(139,148,158,.14); }
 .chip.on.critical { color: var(--critical); border-color: var(--critical);
                     background: rgba(248, 81, 73, .12); }
 .chip.on.high     { color: var(--high);     border-color: var(--high);
@@ -390,3 +398,138 @@ tbody tr.sel td:first-child { box-shadow: inset 2px 0 0 var(--accent); }
 }
 #runbanner { margin-bottom: 14px; }
 #runbanner .btn { margin-left: 6px; }
+
+/* ---------------------------------------------------------------- AI chat */
+.chat-fab {
+  position: fixed; right: 22px; bottom: 22px; z-index: 50;
+  width: 60px; height: 60px; border-radius: 50%; padding: 0; overflow: hidden;
+  border: 1px solid var(--line);
+  background: radial-gradient(circle at 50% 40%, #1d2633, #12171f);
+  cursor: pointer; box-shadow: 0 6px 20px rgba(0,0,0,.45);
+  transition: transform .16s ease, box-shadow .16s ease;
+  display: flex; align-items: center; justify-content: center;
+}
+.chat-fab img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.chat-fab:hover { transform: translateY(-2px) scale(1.05);
+                  box-shadow: 0 10px 26px rgba(46,125,255,.35); }
+.chat-fab:active { transform: scale(.97); }
+
+.chat-panel {
+  position: fixed; right: 0; top: 0; bottom: 0; z-index: 60;
+  width: 420px; max-width: 92vw;
+  background: var(--panel); border-left: 1px solid var(--line);
+  display: flex; flex-direction: column;
+  transform: translateX(105%); transition: transform .18s ease;
+}
+.chat-panel.open { transform: none; }
+
+.chat-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 14px 16px; border-bottom: 1px solid var(--line);
+  font-family: var(--mono); font-size: 14px;
+}
+.chat-x { background: none; border: none; color: var(--muted);
+          font-size: 20px; line-height: 1; cursor: pointer; }
+.chat-x:hover { color: var(--text); }
+
+.chat-note { padding: 8px 16px; color: var(--dim); font-size: 11px;
+             border-bottom: 1px solid var(--line); }
+
+.chat-log { flex: 1; overflow-y: auto; padding: 14px 16px;
+            display: flex; flex-direction: column; gap: 10px; }
+.msg { display: flex; }
+.msg.user { justify-content: flex-end; }
+.msg .bubble {
+  margin: 0; max-width: 88%; padding: 9px 11px; border-radius: 10px;
+  white-space: pre-wrap; word-break: break-word;
+}
+.msg.user .bubble { background: var(--accent); color: #fff;
+                    font-family: var(--sans); font-size: 12.5px; }
+.msg.agent .bubble { background: var(--panel-2); border: 1px solid var(--line);
+                     color: var(--text); font-family: var(--mono);
+                     font-size: 12px; }
+
+.chat-input { display: flex; gap: 6px; padding: 12px;
+              border-top: 1px solid var(--line); }
+.chat-input input {
+  background: var(--bg); border: 1px solid var(--line); color: var(--text);
+  border-radius: 6px; padding: 8px; font-size: 12px;
+}
+.chat-input input { flex: 1; min-width: 0; }
+.chat-input button {
+  background: var(--accent); color: #fff; border: none; border-radius: 6px;
+  padding: 8px 14px; cursor: pointer; font-size: 12px;
+}
+.chat-input button:disabled { opacity: .5; cursor: default; }
+
+/* ============================================================ motion & depth
+   All effects use only transform/opacity (compositor-only) so they add no
+   layout or paint cost. Entrance + pulse animations are gated behind
+   prefers-reduced-motion, and their pre-animation state (opacity:0) lives
+   INSIDE that guard so motion-off environments always render fully visible. */
+
+/* depth + lift on the main surfaces (safe: transform/shadow only) */
+.card, .panel {
+  transition: transform .18s cubic-bezier(.2,.7,.3,1),
+              box-shadow .18s ease, border-color .18s ease;
+  will-change: transform;
+}
+.card:hover, .panel:hover {
+  transform: translateY(-3px);
+  box-shadow: 0 10px 30px rgba(0,0,0,.35);
+  border-color: #2c3644;
+}
+
+/* subtle depth gradient so cards read as raised, not flat */
+.card { background: linear-gradient(180deg, #1a212b, var(--panel-2, #1B222B)); }
+
+/* table rows: smooth highlight + a hairline accent that slides in */
+tbody tr { transition: background .14s ease, box-shadow .14s ease; }
+tbody tr:hover { background: rgba(59,158,255,.06);
+                 box-shadow: inset 3px 0 0 var(--accent); }
+
+/* nav links: animated underline + lift */
+.nav a { position: relative; transition: color .15s ease, transform .12s ease; }
+.nav a::after {
+  content: ""; position: absolute; left: 12px; right: 12px; bottom: 4px; height: 2px;
+  background: var(--accent); border-radius: 2px;
+  transform: scaleX(0); transform-origin: left; transition: transform .2s ease;
+}
+.nav a:hover { transform: translateX(2px); }
+.nav a:hover::after, .nav a.active::after { transform: scaleX(1); }
+
+/* pills / tags / buttons: gentle press feedback */
+.pill, .tag, .btn { transition: transform .12s ease, filter .15s ease; }
+.btn:hover { filter: brightness(1.08); transform: translateY(-1px); }
+.btn:active { transform: translateY(0) scale(.98); }
+
+@media (prefers-reduced-motion: no-preference) {
+  /* one-time staggered entrance for the main surfaces */
+  @keyframes riseIn {
+    from { opacity: 0; transform: translateY(10px) scale(.995); }
+    to   { opacity: 1; transform: none; }
+  }
+  .content > .panel, .content > .card,
+  .split > .panel, .two-col > .panel, .two-col > .card,
+  .stats .card { animation: riseIn .42s cubic-bezier(.2,.7,.3,1) both; }
+  .content > *:nth-child(2) { animation-delay: .04s; }
+  .content > *:nth-child(3) { animation-delay: .08s; }
+  .content > *:nth-child(4) { animation-delay: .12s; }
+  .two-col > *:nth-child(2), .split > *:nth-child(2) { animation-delay: .06s; }
+
+  /* living accent: a slow, cheap halo pulse on the brand dot */
+  .brand .dot { position: relative; }
+  .brand .dot::after {
+    content: ""; position: absolute; inset: -5px; border-radius: 50%;
+    border: 1px solid rgba(126,227,255,.5);
+    animation: haloPulse 2.8s ease-in-out infinite;
+  }
+  @keyframes haloPulse {
+    0%,100% { opacity: .0; transform: scale(.9); }
+    50%     { opacity: .7; transform: scale(1.15); }
+  }
+}
+
+/* a soft 3D tilt on stat cards only (small angle, no jank) */
+.stats { perspective: 900px; }
+.stats .card:hover { transform: translateY(-3px) rotateX(3deg); }

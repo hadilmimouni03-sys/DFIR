@@ -141,12 +141,23 @@ IOC_FEEDS_DIR = Path(os.getenv("IOC_FEEDS_DIR", RULES_DIR / "ioc_feeds"))
 BATCH_SIZE = 5000
 MAX_YARA_FILE_MB = 100
 
-LLM_BACKEND = os.getenv("DFIR_LLM_BACKEND", "none")   # none | gemini | ollama
-LLM_MODEL = os.getenv("DFIR_LLM_MODEL", "")             # blank -> backend default
+LLM_BACKEND = os.getenv("DFIR_LLM_BACKEND", "none")   # none | gemini | <compatible>
+LLM_MODEL = os.getenv("DFIR_LLM_MODEL", "")            # blank -> the default below
 
+# OpenAI-compatible providers. They all speak the same /chat/completions
+# protocol (tools envelope, choices[0].message.tool_calls, tool_call_id), so
+# ONE agent function handles all of them -- adding a provider is a row here,
+# not new code. `key_env` names the .env variable holding that provider's key.
+# `model` is only a default; override per run with DFIR_LLM_MODEL, and check
+# the provider's dashboard for the exact current model id.
+OPENAI_COMPATIBLE = {
+    "cerebras": {"base_url": "https://api.cerebras.ai/v1",
+                 "key_env": "CEREBRAS_API_KEY", "model": "gpt-oss-120b"},
+    "mistral":  {"base_url": "https://api.mistral.ai/v1",
+                 "key_env": "MISTRAL_API_KEY", "model": "mistral-small-latest"},
+}
 
-LLM_BASE_URL = os.getenv("DFIR_LLM_BASE_URL", "http://localhost:11434")
-
-_LLM_DEFAULT_MODEL = {"gemini": "gemini-3.8-flash", "ollama": "qwen2.5:7b"}
+_LLM_DEFAULT_MODEL = {"gemini": "gemini-3.8-flash"}
+_LLM_DEFAULT_MODEL.update({k: v["model"] for k, v in OPENAI_COMPATIBLE.items()})
 if not LLM_MODEL:
     LLM_MODEL = _LLM_DEFAULT_MODEL.get(LLM_BACKEND, "")
