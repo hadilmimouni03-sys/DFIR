@@ -1,48 +1,14 @@
-# MiniDFIR dependencies
-#
-# Install into a virtual environment, not the system Python:
-#     python -m venv .venv
-#     .\.venv\Scripts\Activate.ps1
-#     pip install -r requirements.txt
-#
-# WRITE THIS FILE AS UTF-8. `pip freeze > requirements.txt` in PowerShell
-# produces UTF-16, which pip itself then cannot read -- the file looks fine in
-# an editor and fails on every clean install. Use:
-#     pip list --format=freeze | Out-File -Encoding utf8 requirements.txt
+# Core
+PyYAML>=6.0
+requests>=2.32
+yara-python>=4.3.0
+python-dotenv>=1.0
 
-# ---- core: required for acquire / ingest / detect / report ----------------
-PyYAML>=6.0                 # detection rules and the Sigma translator
-requests>=2.32              # IOC feed downloads, ruleset fetch, ollama backend
-yara-python>=4.3.0          # detection/yara_scanner.py
-
-# ---- dashboard: `python -m dashboard` ------------------------------------
-# Not needed for the CLI. Skip these if you only use main.py.
+# Dashboard
 fastapi>=0.115
 uvicorn>=0.30
-jinja2>=3.1                 # dashboard/templates/
-python-multipart>=0.0.9     # the Run screen posts a form; FastAPI needs this
+jinja2>=3.1
+python-multipart>=0.0.9
 
-# ---- optional AI assistant: `main.py ask` --------------------------------
-# Everything else works without these. See config.LLM_BACKEND.
-python-dotenv>=1.0          # loads .env in config.py -- WITHOUT THIS THE API
-                            # KEY IS NOT READ and the agent fails to start
-google-genai>=1.0           # gemini backend
-                            # the ollama backend needs no package: it is
-                            # plain HTTP via requests, already listed above
-
-# ---- NOT listed here, deliberately ---------------------------------------
-#   volatility3   invoked as an EXTERNAL COMMAND, not imported -- see
-#                 config.VOLATILITY_CMD. Pinning it here would imply an
-#                 import dependency that does not exist. Install it
-#                 separately, or point VOL_PATH at a checkout.
-#   KAPE, WinPMEM, UAC, AVML, the EZ Tools
-#                 external binaries. Paths come from config.py / environment
-#                 variables; they are not Python packages.
-#   psutil        was listed for a live-collection agent that this framework
-#                 does not implement -- it acquires from disk and memory
-#                 images instead. An unused dependency implies a capability
-#                 that is not there.
-#   urllib3       a transitive dependency of requests. Pinning it separately
-#                 invites a conflict with whatever requests actually wants.
-#   SQLAlchemy    the schema is hand-written SQL against sqlite3; an ORM
-#                 would add a dependency for no benefit on four tables.
+# AI assistant (Gemini backend)
+google-genai>=1.0
