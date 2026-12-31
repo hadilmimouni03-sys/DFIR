@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Find dead code: unused imports, unused locals, unread module constants.
 
-    python tools/lint.py
-    python tools/lint.py --fix-imports      # remove unused imports in place
+    python tests/import_fix.py
+    python tests/import_fix.py --fix-imports      # remove unused imports in place
 
 WHY THIS EXISTS ALONGSIDE A REAL LINTER
 ----------------------------------------

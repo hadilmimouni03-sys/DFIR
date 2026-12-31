@@ -588,8 +588,7 @@ def _findings(conn, case_id, A, limit_per_rule=25):
                            "Matched on"]))
         if n > limit_per_rule:
             out.append(f"<p class='meta'>Showing {limit_per_rule} of {n}. "
-                       f"Full set: <code>python tools/triage.py --case "
-                       f"{_e(case_id)} --rule {_e(rule_id)}</code></p>")
+                       f"See timeline.csv for the full data.</p>")
     return "\n".join(out)
 
 

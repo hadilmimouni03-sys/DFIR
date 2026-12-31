@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Verify what the YARA triage actually did, rather than trusting the counts.
 
-    python tools/verify_ruleset.py
+    python tests/verify_ruleset.py
 
 Answers two questions the summary line cannot:
 

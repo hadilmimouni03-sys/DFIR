@@ -25,6 +25,7 @@ The only endpoints that change anything are the three under /api/runs, and
 they run the same CLI subcommands an analyst would type. Nothing here writes
 to the evidence database directly.
 """
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 import json
 import logging
 import sys
@@ -42,6 +43,18 @@ HERE = Path(__file__).resolve().parent
 log = logging.getLogger("dashboard")
 
 app = FastAPI(title="MiniDFIR", docs_url=None, redoc_url=None)
+app.add_middleware(TrustedHostMiddleware,
+                   allowed_hosts=["127.0.0.1", "localhost"])
+
+
+@app.middleware("http")
+async def block_cross_site(request: Request, call_next):
+    if request.method == "POST":
+        origin = request.headers.get("origin")
+        if origin != f"http://{request.headers.get('host')}":
+            return JSONResponse({"detail": "cross-site request blocked"},
+                                status_code=403)
+    return await call_next(request)
 app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 templates = Jinja2Templates(directory=str(HERE / "templates"))
 

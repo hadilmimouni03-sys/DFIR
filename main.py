@@ -103,7 +103,7 @@ def cmd_acquire_linux(args):
                              compress=args.compress)
         if not mem.get("ok"):
             log.warning("memory acquisition failed: %s", mem.get("stderr"))
-            log.warning("run tools/check_isf.py: without kernel debug symbols "
+            log.warning("without kernel debug symbols "
                         "for this exact build, a dump cannot be analysed anyway")
     else:
         log.info("no --avml given, skipping memory acquisition")
@@ -224,7 +224,7 @@ def cmd_detect(args):
         except ImportError as e:
             log.info("file YARA scan skipped: %s", e)
 
-    print("\n  review:     python tools/triage.py --case " + args.case)
+    print()
     print("  by process: python main.py clusters --case " + args.case)
 
 

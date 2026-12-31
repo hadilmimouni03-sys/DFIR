@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """MiniDFIR health check.
 
-    python tools/health_check.py --case CASE01
+    python tests/overall_check.py --case CASE01
 
 Verifies the fixes landed and the database is sane. Read-only: never writes,
 never deletes. Every check prints what it found so you can judge borderline

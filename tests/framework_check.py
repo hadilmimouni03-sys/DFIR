@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Verify every wiring point in the framework.
 
-    python tools/selfcheck.py
+    python tests/framework_check.py
 
 Reads nothing from the database and writes nothing. It answers one question:
 IS EVERY PIECE CONNECTED TO EVERY OTHER PIECE?

@@ -1,8 +1,8 @@
 """Differential test: does the TRANSLATED rule mean what the SIGMA rule meant?
 
-    python tools/diff_test_sigma.py                 # every translated rule
-    python tools/diff_test_sigma.py --id SIG-WINREG-3F7030CD
-    python tools/diff_test_sigma.py --show-passing
+    python tests/diff_test_sigma.py                 # every translated rule
+    python tests/diff_test_sigma.py --id SIG-WINREG-3F7030CD
+    python tests/diff_test_sigma.py --show-passing
 
 THE GAP THIS FILLS
 -------------------
@@ -418,7 +418,7 @@ def main():
         if len(problems) > 25:
             print(f"\n  ... and {len(problems)-25} more")
         print(f"\n  Reproduce one:")
-        print(f"    python tools/diff_test_sigma.py --id {problems[0][0]}")
+        print(f"    python tests/diff_test_sigma.py --id {problems[0][0]}")
     else:
         print(f"\n  No disagreements. That does NOT mean the ruleset is "
               f"correct --\n  only that the translated logic matches Sigma's "

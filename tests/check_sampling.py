@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Does LIMIT 400 see any Sysmon rows?
 
-    python tools/check_sampling.py
+    python tests/check_sampling.py
 
 WHY THIS MATTERS
 ----------------

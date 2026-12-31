@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """End-to-end Linux test against synthetic UAC evidence with known ground truth.
 
-    python tools/uac_smoke_test.py
+    python tests/uac_smoke_test.py
 """
 import logging
 import shutil

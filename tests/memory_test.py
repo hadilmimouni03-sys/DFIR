@@ -5,9 +5,9 @@ MiniDFIR — memory forensics test commands.
 Each SECTION is independent. Read the guard at the top of each: some sections
 need Administrator, a real dump, or an ingested database.
 
-    python tools/test_memory.py --case CASE01 --host FLARE-VM
-    python tools/test_memory.py --case CASE01 --host FLARE-VM --acquire
-    python tools/test_memory.py --case CASE01 --host FLARE-VM --run-vol
+    python tests/memory_test.py --case CASE01 --host FLARE-VM
+    python tests/memory_test.py --case CASE01 --host FLARE-VM --acquire
+    python tests/memory_test.py --case CASE01 --host FLARE-VM --run-vol
 
 Without --acquire / --run-vol it only does dry runs and reads the database,
 so it is safe to run any time.

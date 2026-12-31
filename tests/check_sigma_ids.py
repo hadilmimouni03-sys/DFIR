@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Why is SIG-33EFC23C duplicated? Three possible causes, different fixes.
 
-    python tools/check_sigma_ids.py
+    python tests/check_sigma_ids.py
 
   A. TWO RULES SHARE A UUID upstream. Happens with Sigma rule COLLECTIONS
      (`action: global` plus several rules in one file) and occasionally as an

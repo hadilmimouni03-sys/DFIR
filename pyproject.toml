@@ -7,7 +7,7 @@ name = "minidfir"
 version = "0.1.0"
 description = "Lightweight DFIR and threat-hunting framework for endpoint investigation"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 authors = [{name = "Hadil Mimouni"}]
 keywords = ["dfir", "forensics", "incident-response", "threat-hunting", "mitre-attack"]
 classifiers = [
@@ -51,3 +51,7 @@ dashboard = ["templates/*.html", "static/*"]
 # LICENCE of each imported corpus. Sigma's DRL-1.1 requires attribution, so
 # this file has to ship with the rules, not stay on the build machine.
 rules = ["YAML/*.yaml", "yara/*.yar", "ioc_feeds/*.csv", "rulesets.json"]
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+pythonpath = ["."]
