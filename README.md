@@ -282,15 +282,13 @@ minidfir pipeline --case TEST-01 --host LAB-VM --source C: --simulate --yara
 - Memory analysis requires Volatility symbols that match the system.
 - Detection depends on the available logs. Many process rules need Sysmon.
 - The AI assistant depends on a cloud API; local models are not supported yet.
-- The Ollama (local model) backend has not been tested.
+- The Ollama local model backend has not been tested.
 - Findings are leads for an analyst to verify, not final conclusions.
 
-## Credits and licences
-
-- Sigma rules: SigmaHQ, Detection Rule License 1.1
-- YARA rules: The DFIR Report; see the licence in its repository
+## Credits
+- Sigma rules: SigmaHQ, Detection Rule 
+- YARA rules: The DFIR Report 
 - IOC data: abuse.ch MalwareBazaar
 - Technique names: MITRE ATT&CK
-- Chatbot icon: [Icons8](https://icons8.com)
 
 External tools and rulesets keep their own licences.
